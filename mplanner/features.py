@@ -250,6 +250,9 @@ def analyze_features(shape, callouts: Callouts | None = None, faces: list[FaceRe
         accessible = _accessible(f, rc)
         if not accessible:
             down = rc.hit(f.centre, n)
+            if not down or down[0] > 10.0:  # hidden across a wide gap: not a cutter undercut, flag for review
+                raw.append(("wall", {"facing": [round(v, 3) for v in n], "hidden": True}, [f.id], tuple(n), None))
+                continue
             raw.append(("undercut", {"height": round(down[0], 3) if down else 0.0,
                                      "facing": [round(v, 3) for v in n]}, [f.id], tuple(-n), None))
             continue
@@ -289,7 +292,7 @@ def analyze_features(shape, callouts: Callouts | None = None, faces: list[FaceRe
         if f.kind == "free" and f.id not in used:
             raw.append(("freeform", {}, [f.id], (0.0, 1.0, 0.0), None))
 
-    return _group(_markings(raw, by_id))
+    return _group(_markings(raw, by_id), {f.id: f.bbox for f in faces})
 
 
 def _markings(raw, by_id):
@@ -346,7 +349,7 @@ def _slot_approach(fs, n, rc):
 
 
 def _gkey(kind, dims, approach):
-    keep = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in dims.items() if k not in ("facing",)}
+    keep = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in dims.items() if k not in ("facing", "bbox")}
     if kind in ("hole", "taper"):
         return (kind, tuple(sorted((k, str(v)) for k, v in keep.items())), tuple(np.round(np.abs(approach), 2)))
     if kind in ("concave_radius", "convex_radius", "chamfer"):
@@ -399,7 +402,7 @@ def _label(kind, dims, qty):
     return q + "Free-form surface"
 
 
-def _group(raw) -> list[Feature]:
+def _group(raw, bbs=None) -> list[Feature]:
     grouped = defaultdict(list)
     singles = []
     for item in raw:
@@ -419,6 +422,9 @@ def _group(raw) -> list[Feature]:
         fid = f"{PREFIX[kind]}{counters[kind]}"
         qty = 1 if kind == "marking" else len(b)
         face_ids = sorted({i for x in b for i in x[2]})
+        if bbs is not None:
+            pts = [bbs[i] for i in face_ids]
+            dims["bbox"] = [round(min(p[j] for p in pts), 3) for j in range(3)] + [round(max(p[j] for p in pts), 3) for j in range(3, 6)]
         out.append(Feature(id=fid, kind=kind, label=_label(kind, dims, qty), dims=dims, face_ids=face_ids, qty=qty,
                            approach=tuple(float(v) for v in b[0][3]),
                            axis=tuple(float(v) for v in b[0][4]) if b[0][4] is not None else None))

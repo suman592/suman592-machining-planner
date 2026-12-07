@@ -1,0 +1,118 @@
+"""End-to-end analysis: model (+ drawing) -> features, setups, tooling, face info, mesh."""
+from __future__ import annotations
+
+import os
+import pathlib
+import tempfile
+import time
+from dataclasses import dataclass, field
+
+from .drawing import Callouts, read_drawing
+from .facetext import face_info
+from .features import Feature, analyze_features
+from .geometry import bounding_box, face_table, load_shape
+from .materials import Material, from_subgroup
+from .mesh import build_mesh, decode_mesh  # noqa: F401  (re-exported for callers and tests)
+from .setups import plan_setups
+from .tooling import recommend
+
+ALLOWED = {".step", ".stp", ".iges", ".igs"}
+MAX_BYTES = 20 * 1024 * 1024
+
+
+@dataclass
+class Analysis:
+    result: dict
+    mesh: bytes
+    features: list = field(default_factory=list)
+
+
+def choose_material(drawing_material: Material, subgroup: str | None, hardness) -> Material:
+    """Explicit choice wins; otherwise the drawing's material; never a default."""
+    if subgroup:
+        base = drawing_material if drawing_material.subgroup == subgroup else None
+        return from_subgroup(subgroup, hardness or (base.hardness_hrc if base else None),
+                             base.designation if base else None, base.condition if base else None,
+                             base.source_text if base else "selected by user")
+    if drawing_material.status == "resolved" and hardness:
+        drawing_material.hardness_hrc = tuple(hardness)
+    return drawing_material
+
+
+def tooling_block(features, setups_edm_material: Material, machine="standard"):
+    plan = recommend(features, setups_edm_material, machine)
+    edm = {s.feature_id for s in plan.steps if s.action == "Wire EDM"}
+    setups = plan_setups(features, frozenset(edm))
+    return plan, setups
+
+
+def analyze(model_bytes: bytes, filename: str, drawing_bytes: bytes | None = None, material_subgroup: str | None = None,
+            hardness=None, machine: str = "standard", progress=None) -> Analysis:
+    say = progress or (lambda stage, pct: None)
+    ext = pathlib.Path(filename).suffix.lower()
+    if ext not in ALLOWED:
+        raise ValueError(f"Unsupported file type '{ext}'. Use STEP, STP, IGES or IGS.")
+    if len(model_bytes) > MAX_BYTES:
+        raise ValueError("The model is larger than 20 MB.")
+    t0 = time.time()
+    say("Reading drawing", 5)
+    drawing = read_drawing(drawing_bytes) if drawing_bytes else None
+    callouts = drawing.callouts if drawing else Callouts()
+    material = choose_material(drawing.material if drawing else Material(status="unresolved"), material_subgroup, hardness)
+    say("Loading model", 10)
+    fd, tmp = tempfile.mkstemp(suffix=ext)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(model_bytes)
+        shape = load_shape(tmp)
+    finally:
+        os.unlink(tmp)
+    say("Reading surfaces", 25)
+    faces = face_table(shape)
+    bb = bounding_box(shape)
+    say("Recognising features", 45)
+    features = analyze_features(shape, callouts, faces)
+    say("Planning setups and tools", 70)
+    plan, setups = tooling_block(features, material, machine)
+    say("Building 3D view", 85)
+    owner = {}
+    for f in features:
+        for i in f.face_ids:
+            owner[i] = f
+    infos = [face_info(f, owner.get(f.id), callouts, bb) for f in faces]
+    mesh = build_mesh(shape, faces)
+    result = {
+        "file": filename,
+        "bbox": [round(v, 4) for v in bb],
+        "size": [round(bb[3] - bb[0], 2), round(bb[4] - bb[1], 2), round(bb[5] - bb[2], 2)],
+        "material": material.to_dict(),
+        "drawing": {"provided": bool(drawing_bytes), "material_text": drawing.material_text if drawing else "",
+                    "callouts": callouts.to_dict()},
+        "features": [f.to_dict() for f in features],
+        "setups": [s.to_dict() for s in setups],
+        "plan": plan.to_dict(),
+        "faces": infos,
+        "machine": machine,
+        "seconds": round(time.time() - t0, 2),
+    }
+    say("Done", 100)
+    return Analysis(result=result, mesh=mesh, features=features)
+
+
+def retool(analysis: Analysis, material: Material, machine: str = "standard") -> Analysis:
+    """Re-run tooling with another material without re-reading the geometry."""
+    plan, setups = tooling_block(analysis.features, material, machine)
+    analysis.result["material"] = material.to_dict()
+    analysis.result["plan"] = plan.to_dict()
+    analysis.result["setups"] = [s.to_dict() for s in setups]
+    return analysis
+
+
+def features_from_dicts(ds) -> list[Feature]:
+    out = []
+    for d in ds:
+        d = dict(d)
+        d["approach"] = tuple(d["approach"])
+        d["axis"] = tuple(d["axis"]) if d.get("axis") else None
+        out.append(Feature(**d))
+    return out
