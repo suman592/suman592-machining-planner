@@ -1,0 +1,14 @@
+# Customer parts are test-only and never committed
+tests/golden/private/
+*.step
+*.stp
+*.iges
+*.igs
+!tests/fixtures/*.step
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+/tmp/
+*.egg-info/

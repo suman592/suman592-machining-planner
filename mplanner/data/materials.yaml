@@ -1,0 +1,60 @@
+# CERATIZIT material library (subgroups from the CT-SCM selection model) and
+# designation aliases. Add grades here; tests cover the mapping.
+subgroups:
+  P.1.1: {iso: P, name: "Unalloyed steel <0.15%C annealed", rm: 420, kc11: 1500, mc: 0.21}
+  P.1.2: {iso: P, name: "Unalloyed steel (C45/EN8 class)", rm: 640, kc11: 1700, mc: 0.25}
+  P.1.3: {iso: P, name: "Unalloyed steel, higher strength", rm: 840, kc11: 2000, mc: 0.25}
+  P.2.1: {iso: P, name: "Low-alloy steel", rm: 610, kc11: 2000, mc: 0.25}
+  P.2.2: {iso: P, name: "Low-alloy steel, tempered", rm: 930, kc11: 2000, mc: 0.25}
+  P.2.4: {iso: P, name: "Low-alloy steel, high strength", rm: 1200, kc11: 3000, mc: 0.25}
+  P.3.1: {iso: P, name: "High-alloy / tool steel, annealed", rm: 680, kc11: 2000, mc: 0.25}
+  P.3.3: {iso: P, name: "High-alloy / tool steel, tempered", rm: 1300, kc11: 3000, mc: 0.25}
+  P.4.1: {iso: P, name: "Stainless, ferritic/martensitic", rm: 680, kc11: 2200, mc: 0.25}
+  P.4.2: {iso: P, name: "Stainless, martensitic / PH hardened", rm: 1010, kc11: 2200, mc: 0.25}
+  M.1.1: {iso: M, name: "Stainless, austenitic", rm: 610, kc11: 1800, mc: 0.21}
+  M.2.1: {iso: M, name: "Stainless, austenitic+", rm: null, kc11: 2400, mc: 0.21}
+  M.3.1: {iso: M, name: "Stainless, duplex", rm: 780, kc11: 2000, mc: 0.21}
+  K.1.2: {iso: K, name: "Grey cast iron", rm: 500, kc11: 1200, mc: 0.28}
+  K.2.1: {iso: K, name: "Spheroidal graphite iron", rm: 540, kc11: 950, mc: 0.28}
+  N.1.2: {iso: N, name: "Wrought aluminium", rm: 340, kc11: 600, mc: 0.25}
+  N.2.1: {iso: N, name: "Cast aluminium <12% Si", rm: 250, kc11: 600, mc: 0.25}
+  N.3.1: {iso: N, name: "Copper alloys", rm: 300, kc11: 550, mc: 0.25}
+  S.2.1: {iso: S, name: "Heat-resistant Ni/Co base", rm: 840, kc11: 2800, mc: 0.25}
+  S.2.2: {iso: S, name: "Heat-resistant Ni/Co base, high strength", rm: 1180, kc11: 2900, mc: 0.25}
+  S.3.1: {iso: S, name: "Titanium, pure", rm: 400, kc11: 1300, mc: 0.25}
+  S.3.2: {iso: S, name: "Titanium alloys", rm: 1050, kc11: 1500, mc: 0.25}
+  H.1.1: {iso: H, name: "Hardened steel 45-50 HRC", rm: null, kc11: 3000, mc: 0.25}
+  H.1.3: {iso: H, name: "Hardened steel 55-60 HRC", rm: null, kc11: 4300, mc: 0.25}
+  O.1.1: {iso: O, name: "Duroplastics / thermoplastics (e.g. PEEK)", rm: null, kc11: null, mc: null}
+
+# Each grade: aliases are matched case-insensitively with spaces/dashes ignored.
+grades:
+  - {designation: "17-4PH / 1.4542 / X5CrNiCuNb16-4 (UNS S17400, grade 630)", subgroup: P.4.2,
+     aliases: ["17-4PH", "17-4 PH", "1.4542", "X5CrNiCuNb16-4", "S17400", "grade 630", "AISI 630"]}
+  - {designation: "15-5PH / 1.4545 (UNS S15500)", subgroup: P.4.2, aliases: ["15-5PH", "15-5 PH", "1.4545", "S15500"]}
+  - {designation: "Custom 465 (UNS S46500)", subgroup: P.4.2, aliases: ["Custom 465", "S46500"]}
+  - {designation: "AISI 420 / 1.4021", subgroup: P.4.2, aliases: ["AISI 420", "1.4021", "1.4028", "X20Cr13", "X30Cr13"]}
+  - {designation: "AISI 440C / 1.4125", subgroup: P.4.2, aliases: ["440C", "1.4125"]}
+  - {designation: "AISI 316L / 1.4404", subgroup: M.1.1, aliases: ["316L", "1.4404", "X2CrNiMo17-12-2", "F138", "316LVM"]}
+  - {designation: "AISI 304 / 1.4301", subgroup: M.1.1, aliases: ["AISI 304", "SS304", "1.4301", "X5CrNi18-10"]}
+  - {designation: "Duplex 2205 / 1.4462", subgroup: M.3.1, aliases: ["2205", "1.4462", "duplex"]}
+  - {designation: "C45 / EN8 / 1.0503", subgroup: P.1.2, aliases: ["C45", "EN8", "1.0503", "AISI 1045"]}
+  - {designation: "42CrMo4 / EN19 / 1.7225", subgroup: P.2.2, aliases: ["42CrMo4", "EN19", "1.7225", "AISI 4140"]}
+  - {designation: "H13 / 1.2344", subgroup: P.3.1, aliases: ["H13", "1.2344", "X40CrMoV5-1"]}
+  - {designation: "D2 / 1.2379", subgroup: P.3.1, aliases: ["D2", "1.2379", "X153CrMoV12"]}
+  - {designation: "Ti-6Al-4V (Grade 5 / ELI, ASTM F136)", subgroup: S.3.2, aliases: ["Ti-6Al-4V", "Ti6Al4V", "Ti64", "F136", "Grade 5", "3.7165"]}
+  - {designation: "CP titanium Grade 2", subgroup: S.3.1, aliases: ["CP Ti", "Grade 2 titanium", "3.7035", "F67"]}
+  - {designation: "CoCrMo (ASTM F75 / F1537)", subgroup: S.2.2, aliases: ["CoCrMo", "CoCr", "F75", "F1537", "Stellite"]}
+  - {designation: "Inconel 718 / 2.4668", subgroup: S.2.2, aliases: ["Inconel 718", "IN718", "2.4668", "Alloy 718"]}
+  - {designation: "Aluminium 6061", subgroup: N.1.2, aliases: ["6061", "AlMg1SiCu", "3.3211"]}
+  - {designation: "Aluminium 7075", subgroup: N.1.2, aliases: ["7075", "AlZn5.5MgCu", "3.4365"]}
+  - {designation: "PEEK", subgroup: O.1.1, aliases: ["PEEK"]}
+
+# Typical hardness for heat-treatment conditions (HRC), used when the drawing gives no hardness.
+conditions:
+  H900: [40, 44]
+  H925: [38, 42]
+  H1025: [35, 39]
+  H1075: [32, 36]
+  H1150: [28, 33]
+  "CONDITION A": [30, 36]
