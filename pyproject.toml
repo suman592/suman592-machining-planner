@@ -2,7 +2,7 @@
 name = "mplanner"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["cadquery-ocp>=7.7", "fastapi", "uvicorn[standard]", "python-multipart", "openpyxl", "pypdf", "pyyaml", "mcp>=2.3", "numpy"]
+dependencies = ["cadquery-ocp>=7.8", "fastapi", "uvicorn[standard]", "python-multipart", "openpyxl", "pypdf", "pyyaml", "mcp>=2.3", "numpy"]
 
 [project.optional-dependencies]
 dev = ["pytest", "httpx", "ruff", "playwright", "pytest-timeout"]
@@ -12,7 +12,11 @@ testpaths = ["tests"]
 markers = ["golden: uses private customer parts (skipped when absent)", "e2e: browser tests", "slow: slower tests"]
 
 [tool.ruff]
-line-length = 120
+line-length = 130
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E731", "E741"]
 
 [tool.setuptools.packages.find]
 include = ["mplanner*"]

@@ -1,5 +1,4 @@
 import io
-import struct
 
 import pytest
 from openpyxl import load_workbook
@@ -9,7 +8,6 @@ from mplanner.pipeline import analyze, decode_mesh
 
 @pytest.fixture(scope="module")
 def cbore_result(tmp_path_factory):
-    import conftest
     from conftest import box, cut, cyl, write_step
     p = tmp_path_factory.mktemp("p") / "cb.step"
     write_step(cut(box(0, 0, 0, 30, 15, 30), cyl((15, -1, 15), (0, 1, 0), 3.25, 17), cyl((15, 4, 15), (0, 1, 0), 4.75, 12)), p)

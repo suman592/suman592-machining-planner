@@ -13,9 +13,9 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.GCPnts import GCPnts_TangentialDeflection
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp
+from OCP.TopoDS import TopoDS
 
 from .geometry import TopTools_IndexedMapOfShape, triangulation
-from OCP.TopoDS import TopoDS
 
 
 def build_mesh(shape, faces) -> bytes:

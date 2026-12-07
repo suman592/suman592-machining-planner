@@ -2,8 +2,8 @@
 import time
 
 import pytest
-
 from conftest import golden
+
 from mplanner.drawing import read_drawing
 from mplanner.features import analyze_features
 from mplanner.geometry import load_shape

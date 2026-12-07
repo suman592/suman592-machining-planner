@@ -1,0 +1,120 @@
+"""MCP endpoint (/mcp): lets Claude or any MCP client run analyses, read plans and record corrections.
+
+Protected by a bearer token in the MCP_TOKEN environment variable. Without it the endpoint is disabled.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import os
+import time
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.responses import JSONResponse
+
+from .jobs import JobStore
+
+
+def build_mcp(store: JobStore):
+    mcp = MCPServer("machining-planner", instructions=(
+        "Analyse 3D part models (STEP/IGES) into machining features, setups and CERATIZIT tooling. "
+        "Start with analyze_part, then use the job id with the other tools."))
+
+    def _job(job_id):
+        j = store.get(job_id)
+        if not j:
+            raise ValueError("Unknown or expired job id.")
+        if j.status != "done":
+            raise ValueError(f"Job is {j.status}: {j.stage}")
+        return j
+
+    @mcp.tool()
+    async def analyze_part(model_base64: str, filename: str, drawing_pdf_base64: str | None = None,
+                           material_subgroup: str | None = None, hardness_lo: int | None = None,
+                           hardness_hi: int | None = None) -> dict:
+        """Analyse a STEP/STP/IGES model (base64). Optional drawing PDF (base64) gives the material and
+        toleranced sizes. Returns the job id and a summary."""
+        model = base64.b64decode(model_base64)
+        drawing = base64.b64decode(drawing_pdf_base64) if drawing_pdf_base64 else None
+        hard = (hardness_lo, hardness_hi or hardness_lo) if hardness_lo else None
+        job, cached = store.submit(model, filename, drawing, material_subgroup, hard)
+        t0 = time.time()
+        while job.status in ("queued", "running") and time.time() - t0 < 180:
+            await asyncio.sleep(0.25)
+        if job.status != "done":
+            return {"job_id": job.id, "status": job.status, "error": job.error}
+        r = job.analysis.result
+        return {"job_id": job.id, "cached": cached, "material": r["material"], "size_mm": r["size"],
+                "features": len(r["features"]), "setups": [f"{s['id']} {s['name']}" for s in r["setups"]],
+                "tools": len(r["plan"]["tools"]), "warnings": r["plan"]["warnings"], "seconds": r["seconds"]}
+
+    @mcp.tool()
+    def get_features(job_id: str) -> list:
+        """All recognised features with their measured dimensions."""
+        return [{k: f[k] for k in ("id", "kind", "label", "dims", "qty")} for f in _job(job_id).analysis.result["features"]]
+
+    @mcp.tool()
+    def get_operation_plan(job_id: str) -> dict:
+        """Setups in order and every machining step with its tool."""
+        r = _job(job_id).analysis.result
+        return {"setups": r["setups"], "steps": r["plan"]["steps"]}
+
+    @mcp.tool()
+    def get_tool_plan(job_id: str) -> dict:
+        """The tool list (CERATIZIT family / series, reason, alternative, confidence) and the family basis."""
+        p = _job(job_id).analysis.result["plan"]
+        return {"family_basis": p["family_basis"], "tools": p["tools"], "warnings": p["warnings"]}
+
+    @mcp.tool()
+    def explain_recommendation(job_id: str, item_id: str) -> dict:
+        """Why a feature (e.g. H3) got its tools, or why a tool (e.g. T05) was chosen."""
+        r = _job(job_id).analysis.result
+        tools = {t["id"]: t for t in r["plan"]["tools"]}
+        if item_id in tools:
+            return tools[item_id]
+        steps = [s for s in r["plan"]["steps"] if s["feature_id"] == item_id]
+        if not steps:
+            raise ValueError("No feature or tool with that id.")
+        feat = next(f for f in r["features"] if f["id"] == item_id)
+        return {"feature": feat, "steps": steps, "basis": r["plan"]["family_basis"]}
+
+    @mcp.tool()
+    def add_correction(job_id: str, feature_id: str, field: str, value: str, note: str = "") -> dict:
+        """Record an engineer's correction (e.g. field='kind', value='notch cut slot'). Stored for review and
+        for turning into a regression test."""
+        j = _job(job_id)
+        entry = {"feature_id": feature_id, "field": field, "value": value, "note": note, "at": time.time()}
+        j.corrections.append(entry)
+        return {"ok": True, "count": len(j.corrections)}
+
+    @mcp.tool()
+    def export_links(job_id: str) -> dict:
+        """Relative download links for the Excel plan, the offline 3D planner and the mesh."""
+        _job(job_id)
+        return {"excel": f"/api/jobs/{job_id}/excel", "offline_html": f"/api/jobs/{job_id}/offline",
+                "viewer": f"/?job={job_id}"}
+
+    sec = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    asgi = mcp.streamable_http_app(streamable_http_path="/", stateless_http=True, json_response=True,
+                                   transport_security=sec)
+    return mcp, asgi
+
+
+class TokenGate:
+    """ASGI wrapper: require 'Authorization: Bearer $MCP_TOKEN'."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            token = os.environ.get("MCP_TOKEN")
+            if not token:
+                await JSONResponse({"detail": "MCP is disabled: set MCP_TOKEN on the server."}, 503)(scope, receive, send)
+                return
+            auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode()
+            if auth != f"Bearer {token}":
+                await JSONResponse({"detail": "Missing or wrong MCP token."}, 401)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)

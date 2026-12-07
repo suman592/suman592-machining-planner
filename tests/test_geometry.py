@@ -1,6 +1,6 @@
 import pytest
 
-from mplanner.geometry import face_table, load_shape, ray_hit, bounding_box
+from mplanner.geometry import bounding_box, face_table, load_shape, ray_hit
 
 
 def test_thru_hole_is_one_concave_full_cylinder(part_thru_hole):

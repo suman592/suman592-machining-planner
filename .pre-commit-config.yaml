@@ -1,0 +1,20 @@
+repos:
+  - repo: local
+    hooks:
+      - id: no-cad-files
+        name: block customer CAD/drawing files
+        entry: "Customer CAD/PDF files must not be committed"
+        language: fail
+        files: '\.(step|stp|iges|igs|pdf)$'
+        exclude: '^tests/fixtures/'
+      - id: ruff
+        name: ruff
+        entry: ruff check
+        language: system
+        types: [python]
+      - id: pytest-fast
+        name: pytest (fast)
+        entry: python -m pytest -q -x -m "not e2e and not golden"
+        language: system
+        pass_filenames: false
+        types: [python]

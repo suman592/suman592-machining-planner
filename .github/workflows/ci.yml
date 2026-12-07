@@ -1,0 +1,71 @@
+name: ci-deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils libgl1 libglu1-mesa
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Lint
+        run: ruff check .
+      - name: Unit, API and MCP tests (golden parts are private and skip)
+        run: pytest -q -m "not e2e"
+      - name: Browser test
+        run: |
+          python -m playwright install --with-deps chromium
+          pytest -q -m e2e
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check secret
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::Repository secret HF_TOKEN is missing (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+      - name: Push to Hugging Face Space
+        run: |
+          pip install -q "huggingface_hub>=0.30"
+          python - <<'EOF'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          user = api.whoami()["name"]
+          repo = f"{user}/machining-planner"
+          api.create_repo(repo, repo_type="space", space_sdk="docker", private=True, exist_ok=True)
+          api.upload_folder(
+              repo_id=repo, repo_type="space", folder_path=".",
+              allow_patterns=["Dockerfile", ".dockerignore", "README.md", "pyproject.toml", "mplanner/**", "web/**"],
+              ignore_patterns=["**/__pycache__/**", "*.step", "*.stp", "*.iges", "*.igs", "*.pdf"],
+              delete_patterns=["mplanner/**", "web/**"],
+              commit_message=f"Deploy {os.environ['GITHUB_SHA'][:7]}",
+          )
+          print(f"Deployed: https://huggingface.co/spaces/{repo}")
+          print(f"App URL:  https://{user.lower()}-machining-planner.hf.space")
+          EOF

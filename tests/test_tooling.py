@@ -1,4 +1,3 @@
-import pytest
 
 from mplanner.features import Feature
 from mplanner.materials import Material, from_subgroup

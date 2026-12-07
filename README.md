@@ -1,0 +1,46 @@
+---
+title: Machining Planner
+emoji: 🛠️
+colorFrom: red
+colorTo: gray
+sdk: docker
+app_port: 7860
+pinned: false
+short_description: 3D model to machining features, operations and CERATIZIT tooling
+---
+
+# Machining Planner
+
+Upload a 3D model (STEP / STP / IGES) and, optionally, its drawing PDF. The app returns:
+
+- **Features** recognised from the B-rep: holes (through/blind, counterbore, tilted, threaded, toleranced), tapers, slots, floors, inclined floors, undercuts, radii, chamfers, angled faces, markings.
+- **Material** read from the drawing on every upload and matched to the CERATIZIT ISO subgroup library. There is no default material: if the drawing does not state one, tooling is withheld until the user picks it.
+- **Setups and operations** in machining order, with 3+2 tilts where needed and Wire EDM where milling is not practical.
+- **CERATIZIT tooling**: SC drills (WTX-UNI, WTX-180, WTX-Ti, WTX-Deep UNI), SilverLine / BlueLine / HCR / ISO S end mills by series band, SC reamers in 1/100 mm sizes, thread mills. Every tool carries a confidence tag; article numbers are never invented.
+- **3D planner**: click an operation, tool or feature to highlight its faces; hover any face for its real dimension; 360° view, x-ray, colour map and section planes.
+- **Exports**: Excel workbook (feature register, operation plan, tool list, surface dimensions, cutting-data sheet) and a single-file offline HTML planner.
+
+Uploaded files are analysed in memory and are not stored. Results are cached for 24 h by file hash.
+
+## Run locally
+
+```bash
+sudo apt install poppler-utils           # pdftotext for drawings
+pip install -e ".[dev]"
+uvicorn mplanner.api:app --reload --port 7860
+```
+
+## Tests
+
+```bash
+pytest -q                     # unit, API, MCP and browser tests on synthetic parts
+pytest -q -m golden           # real-part checks; files live in tests/golden/private (never committed)
+```
+
+## MCP
+
+The same engine is exposed as an MCP server at `/mcp` (streamable HTTP). It is off until the `MCP_TOKEN` secret is set; clients send `Authorization: Bearer <token>`. Tools: `analyze_part`, `get_features`, `get_operation_plan`, `get_tool_plan`, `explain_recommendation`, `add_correction`, `export_links`.
+
+## Deployment
+
+Every push to `main` runs lint and tests in GitHub Actions, then pushes the app to a private Hugging Face Space (`<hf-user>/machining-planner`, Docker SDK) using the `HF_TOKEN` repository secret.

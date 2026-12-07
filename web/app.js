@@ -1,0 +1,367 @@
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const OFF = !!window.__MPLAN__;
+let JOB = null, R = null, FEAT = {}, TOOL = {}, SETUP = {}, MESH = null;
+let tab = 'ops', sel = null, pinned = null;
+
+/* ---------------- upload ---------------- */
+async function loadMaterials() {
+  if (OFF) return;
+  const m = await (await fetch('/api/materials')).json();
+  const opts = m.grades.map(g => `<option value="${esc(g.subgroup)}">${esc(g.designation)} → ${esc(g.subgroup)}</option>`).join('') +
+    m.subgroups.map(s => `<option value="${esc(s.id)}">${esc(s.id)} ${esc(s.name)}</option>`).join('');
+  $('#fMat').insertAdjacentHTML('beforeend', opts);
+  $('#mSel').innerHTML = opts;
+}
+$('#form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const fd = new FormData();
+  const model = $('#fModel').files[0];
+  if (!model) return;
+  fd.append('model', model);
+  if ($('#fDrw').files[0]) fd.append('drawing', $('#fDrw').files[0]);
+  fd.append('subgroup', $('#fMat').value);
+  fd.append('hardness_lo', $('#fHlo').value); fd.append('hardness_hi', $('#fHhi').value);
+  fd.append('machine', $('#fMach').value);
+  $('#prog').hidden = false; $('#progTxt').textContent = 'Uploading…'; $('#progTxt').className = 'meta';
+  const r = await fetch('/api/analyze', {method: 'POST', body: fd});
+  const j = await r.json();
+  if (!r.ok) { $('#progTxt').textContent = j.detail || 'Upload failed'; $('#progTxt').className = 'err'; return; }
+  follow(j.job_id);
+});
+function follow(id) {
+  const es = new EventSource(`/api/jobs/${id}/events`);
+  es.onmessage = ev => {
+    const s = JSON.parse(ev.data);
+    $('#progBar').style.width = s.pct + '%'; $('#progTxt').textContent = s.stage;
+    if (s.status === 'error') { es.close(); $('#progTxt').textContent = s.error; $('#progTxt').className = 'err'; }
+    if (s.status === 'done') { es.close(); openJob(id); }
+  };
+  es.onerror = () => { es.close(); openJob(id); };
+}
+async function openJob(id) {
+  const j = await (await fetch(`/api/jobs/${id}`)).json();
+  if (j.status !== 'done') { if (j.status === 'error') { $('#progTxt').textContent = j.error; return; } return setTimeout(() => openJob(id), 500); }
+  const buf = await (await fetch(`/api/jobs/${id}/mesh.bin`)).arrayBuffer();
+  JOB = id; history.replaceState(null, '', `?job=${id}`);
+  show(j.result, buf);
+}
+
+/* ---------------- data ---------------- */
+function decode(buf) {
+  const dv = new DataView(buf);
+  const nv = dv.getUint32(4, true), nt = dv.getUint32(8, true), nf = dv.getUint32(12, true), ne = dv.getUint32(16, true);
+  let o = 20;
+  const pos = new Float32Array(buf, o, nv * 3); o += nv * 12;
+  const idx = new Uint32Array(buf, o, nt * 3); o += nt * 12;
+  const starts = new Uint32Array(buf, o, nf + 1); o += (nf + 1) * 4;
+  const edges = new Float32Array(buf, o, ne * 6);
+  return {pos, idx, starts, edges};
+}
+function index(result) {
+  R = result; FEAT = {}; TOOL = {}; SETUP = {};
+  R.features.forEach(f => FEAT[f.id] = f);
+  R.plan.tools.forEach(t => TOOL[t.id] = t);
+  R.setups.forEach(s => SETUP[s.id] = s);
+}
+function show(result, buf) {
+  index(result);
+  $('#upload').hidden = true; $('#app').classList.add('on');
+  $('#partMeta').textContent = `${R.file} · ${R.size.map(v => v.toFixed(2)).join(' × ')} mm · ${R.features.length} features · ${R.seconds}s`;
+  badge();
+  if (!OFF) { $('#bXls').hidden = $('#bOff').hidden = $('#bNew').hidden = false; }
+  buildScene(decode(buf));
+  renderList();
+}
+function badge() {
+  const m = R.material, b = $('#matBadge');
+  b.hidden = false;
+  if (m.status !== 'resolved') { b.className = 'badge bad'; b.textContent = 'Material not identified – tooling withheld'; $('#bPick').hidden = OFF; }
+  else { b.className = 'badge'; b.textContent = `${m.designation.split(' (')[0]} · ${m.subgroup}${m.hardness_hrc ? ` · ${m.hardness_hrc[0]}–${m.hardness_hrc[1]} HRC` : ''}`; $('#bPick').hidden = OFF; $('#bPick').textContent = 'Change material'; }
+}
+
+/* ---------------- lists ---------------- */
+const KIND_ORDER = ['hole','taper','slot','floor','inclined_floor','undercut','concave_radius','convex_radius','chamfer','angled_face','freeform','marking','face','wall'];
+const KIND_COL = {hole:'#ff3b3b',taper:'#00bfa5',slot:'#1e88e5',floor:'#f39200',inclined_floor:'#fdd835',undercut:'#e040fb',concave_radius:'#26c6da',convex_radius:'#8d6e63',chamfer:'#f5f5f5',angled_face:'#c6a6e8',freeform:'#80cbc4',marking:'#ff7043',face:'#9aa7b4',wall:'#b8c0c8'};
+function stepsOf(fid) { return R.plan.steps.filter(s => s.feature_id === fid); }
+function renderList() {
+  const q = $('#q').value.trim().toLowerCase(); let h = '';
+  const row = (key, id, t, s, sw) => (!q || (id + t + s).toLowerCase().includes(q)) ?
+    `<button class="item${sel === key ? ' on' : ''}" data-key="${esc(key)}"><span class="id">${esc(id)}</span><span class="t">${sw ? `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;background:${sw}"></span>` : ''}${esc(t)}</span><span class="s">${esc(s)}</span></button>` : '';
+  if (tab === 'ops') {
+    if (!R.plan.steps.length) h += `<p class="note" style="padding:10px">${esc(R.plan.warnings.join(' '))}</p>`;
+    R.setups.forEach(st => {
+      h += row('o:' + st.id, st.id, st.name, `${st.feature_ids.length} features${st.tilt_deg > 0.5 ? ' · 3+2 tilt ' + st.tilt_deg + '°' : ''}`);
+      st.feature_ids.forEach(fid => stepsOf(fid).forEach(s => {
+        h += row('f:' + fid, '  ' + fid, `${s.action} – ${FEAT[fid] ? FEAT[fid].label : ''}`, `${s.tool.id} ${s.tool.type}${s.tool.dia ? ' Ø' + s.tool.dia : ''} · ${s.tool.family}`);
+      }));
+    });
+  } else if (tab === 'tools') {
+    R.plan.tools.forEach(t => h += row('t:' + t.id, t.id, `${t.type}${t.dia ? ' Ø' + t.dia : ''}`, `${t.family} · ${t.reach}`));
+  } else {
+    KIND_ORDER.forEach(k => {
+      const fs = R.features.filter(f => f.kind === k); if (!fs.length) return;
+      h += `<div class="grp">${esc(k.replace('_', ' '))} (${fs.length})</div>`;
+      fs.forEach(f => h += row('f:' + f.id, f.id, f.label, f.qty > 1 ? `${f.qty} places` : '', KIND_COL[k]));
+    });
+  }
+  $('#list').innerHTML = h || '<p class="note" style="padding:10px">No match.</p>';
+}
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
+  tab = b.dataset.tab; document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x === b)); renderList();
+}));
+$('#q').addEventListener('input', renderList);
+$('#list').addEventListener('click', e => { const b = e.target.closest('.item'); if (b) select(b.dataset.key, true); });
+
+/* ---------------- card ---------------- */
+const chip = (k, l) => `<button data-key="${esc(k)}">${esc(l)}</button>`;
+function dimsTable(d) {
+  return Object.entries(d).filter(([k, v]) => !['bbox','facing','faces'].includes(k) && v !== null && v !== false && !(Array.isArray(v) && !v.length))
+    .map(([k, v]) => `<dt>${esc(k.replace(/_/g, ' '))}</dt><dd>${esc(typeof v === 'number' ? +v.toFixed(3) : Array.isArray(v) ? v.join(', ') : v)}</dd>`).join('');
+}
+function showCard(key) {
+  const [ty, id] = key.split(':'); let h = '';
+  if (ty === 'f') {
+    const f = FEAT[id], st = R.setups.find(s => s.feature_ids.includes(id));
+    const steps = stepsOf(id);
+    const pin = pinned ? `<div style="margin:6px 0;padding:8px 10px;border-radius:7px;background:light-dark(#fff6e0,#2b2412);border-left:3px solid var(--amber)"><b>Picked surface: ${esc(pinned.big)}</b>${pinned.lines.map(l => `<div style="font-size:13px">${esc(l)}</div>`).join('')}${pinned.call ? `<div style="font-size:13px;color:var(--red)">${esc(pinned.call)}</div>` : ''}</div>` : '';
+    h = `<h2><span class="k">${esc(id)}</span>${esc(f.label)}</h2><div class="sub">${esc(f.kind.replace('_', ' '))}${f.qty > 1 ? ' · ' + f.qty + ' places' : ''}</div>${pin}
+      <dl>${dimsTable(f.dims)}<dt>Setup</dt><dd class="chips">${st ? chip('o:' + st.id, st.id + ' ' + st.name) : '–'}</dd>
+      <dt>Steps</dt><dd>${steps.map(s => `<div>${esc(s.action)} → <button class="lnk" data-key="t:${esc(s.tool.id)}" style="border:0;background:none;color:var(--red);padding:0">${esc(s.tool.id)}</button> ${esc(s.tool.family)}</div>`).join('') || '–'}</dd></dl>
+      ${OFF ? '' : `<form class="fix" id="fix"><select id="fixField"><option value="label">Name</option><option value="kind">Feature type</option><option value="tool">Tool</option><option value="note">Note</option></select><input id="fixVal" placeholder="Correction"><button class="hbtn">Save</button></form>`}`;
+  } else if (ty === 't') {
+    const t = TOOL[id];
+    h = `<h2><span class="k">${esc(id)}</span>${esc(t.type)}${t.dia ? ' Ø' + esc(t.dia) : ''}</h2><div class="sub">${esc(t.family)}</div>
+      <dl><dt>Reach</dt><dd>${esc(t.reach)}</dd><dt>Why</dt><dd>${esc(t.reason)}</dd><dt>Alternative</dt><dd>${esc(t.alternative)}</dd>
+      <dt>Confidence</dt><dd>${esc(t.confidence)}</dd><dt>Cuts</dt><dd class="chips">${t.features.map(f => chip('f:' + f, f + ' ' + (FEAT[f] ? FEAT[f].label : ''))).join('')}</dd></dl>`;
+  } else {
+    const s = SETUP[id];
+    const tools = [...new Set(R.plan.steps.filter(x => s.feature_ids.includes(x.feature_id)).map(x => x.tool.id))];
+    h = `<h2><span class="k">${esc(id)}</span>${esc(s.name)}</h2><div class="sub">Approach ${s.approach.map(v => v.toFixed(2)).join(', ')}${s.tilt_deg > 0.5 ? ' · 3+2 tilt ' + s.tilt_deg + '°' : ''}</div>
+      <dl><dt>Features</dt><dd class="chips">${s.feature_ids.map(f => chip('f:' + f, f + ' ' + (FEAT[f] ? FEAT[f].label : ''))).join('')}</dd>
+      <dt>Tools</dt><dd class="chips">${tools.map(t => chip('t:' + t, t + ' ' + TOOL[t].type)).join('')}</dd></dl>`;
+  }
+  $('#card').innerHTML = `<button class="x" aria-label="Close">×</button>${h}<div class="note">${esc(R.plan.family_basis || '')}</div>`;
+  $('#card').hidden = false;
+  const fix = $('#fix');
+  if (fix) fix.addEventListener('submit', async e => {
+    e.preventDefault();
+    const v = $('#fixVal').value.trim(); if (!v) return;
+    const r = await fetch(`/api/jobs/${JOB}/corrections`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({feature_id: id, field: $('#fixField').value, value: v})});
+    $('#fixVal').value = r.ok ? '' : v; $('#fixVal').placeholder = r.ok ? 'Saved – thank you' : 'Could not save';
+  });
+}
+$('#card').addEventListener('click', e => {
+  if (e.target.closest('.x')) return clearSel();
+  const b = e.target.closest('[data-key]'); if (b && !b.closest('.item')) select(b.dataset.key, true);
+});
+
+/* ---------------- 3D ---------------- */
+const stage = $('#stage'), cv = $('#cv'), tip = $('#tip'), dimChip = $('#dimChip');
+const Rn = new THREE.WebGLRenderer({canvas: cv, antialias: true});
+Rn.setPixelRatio(Math.min(devicePixelRatio, 2)); Rn.localClippingEnabled = true;
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#1f2327');
+const cam = new THREE.PerspectiveCamera(35, 1, 0.1, 5000);
+const ctl = new THREE.OrbitControls(cam, cv); ctl.enableDamping = true; ctl.dampingFactor = 0.09; ctl.autoRotateSpeed = 2.2;
+scene.add(new THREE.HemisphereLight(0xf2f4f8, 0x40464d, 0.75));
+const d1 = new THREE.DirectionalLight(0xffffff, 0.75); d1.position.set(60, 90, 70); scene.add(d1);
+const d2 = new THREE.DirectionalLight(0xffffff, 0.35); d2.position.set(-70, -40, -60); scene.add(d2);
+const root = new THREE.Group(); scene.add(root);
+let G = null, base, cap, hl, hov, edges, dimLine = null, faceVerts = null, BOX = null, CEN = new THREE.Vector3();
+const steel = new THREE.Color('#aeb6bf');
+let ghost = true, colourMap = false, secOn = false, flip = false;
+const planes = {x: new THREE.Plane(), y: new THREE.Plane(), z: new THREE.Plane()}; let active = [];
+
+function buildScene(M) {
+  MESH = M;
+  root.clear();
+  G = new THREE.BufferGeometry();
+  G.setAttribute('position', new THREE.BufferAttribute(M.pos, 3));
+  G.setIndex(new THREE.BufferAttribute(M.idx, 1));
+  G.computeVertexNormals();
+  G.setAttribute('color', new THREE.BufferAttribute(new Float32Array(M.pos.length), 3));
+  faceVerts = [];
+  const nf = M.starts.length - 1;
+  for (let f = 0; f < nf; f++) {
+    let lo = Infinity, hi = -1;
+    for (let t = M.starts[f] * 3; t < M.starts[f + 1] * 3; t++) { const v = M.idx[t]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    faceVerts.push([lo, hi]);
+  }
+  base = new THREE.Mesh(G, new THREE.MeshStandardMaterial({vertexColors: true, metalness: .35, roughness: .5}));
+  cap = new THREE.Mesh(G, new THREE.MeshBasicMaterial({color: 0xf2b134, side: THREE.BackSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2}));
+  cap.visible = false;
+  const sub = () => { const g = new THREE.BufferGeometry(); g.setAttribute('position', G.attributes.position); g.setAttribute('normal', G.attributes.normal); return g; };
+  hl = new THREE.Mesh(sub(), new THREE.MeshStandardMaterial({color: 0xe2001a, emissive: 0x5a0008, metalness: .2, roughness: .5, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1}));
+  hov = new THREE.Mesh(sub(), new THREE.MeshBasicMaterial({color: 0xffb300, transparent: true, opacity: .85, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2}));
+  hl.visible = hov.visible = false;
+  const eg = new THREE.BufferGeometry(); eg.setAttribute('position', new THREE.BufferAttribute(M.edges, 3));
+  edges = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({color: 0x0b0d0f, transparent: true, opacity: .55}));
+  root.add(cap, base, hl, hov, edges);
+  G.computeBoundingBox(); BOX = G.boundingBox.clone(); BOX.getCenter(CEN);
+  const sz = BOX.getSize(new THREE.Vector3());
+  const grid = new THREE.GridHelper(Math.max(sz.x, sz.z) * 2.2, 24, 0x3b4248, 0x2d3338); grid.position.set(CEN.x, BOX.min.y - .05, CEN.z); root.add(grid);
+  ['x', 'y', 'z'].forEach(a => { const r = document.querySelector(`#secp input[type=range][data-ax=${a}]`); r.min = BOX.min[a].toFixed(2); r.max = BOX.max[a].toFixed(2); r.step = 0.05; r.value = CEN[a].toFixed(2); document.querySelector(`#secp output[data-ax=${a}]`).textContent = (+r.value).toFixed(2); });
+  paint(); resize(); view('iso', null, true); applyClip();
+}
+function featureOfFace(fi) { const i = R.faces[fi]; return i && i.k ? FEAT[i.k] : null; }
+function paint() {
+  const col = G.attributes.color.array, selF = selFaces();
+  for (let f = 0; f < faceVerts.length; f++) {
+    const [lo, hi] = faceVerts[f]; if (hi < 0) continue;
+    const fe = featureOfFace(f);
+    const c = colourMap && fe ? new THREE.Color(KIND_COL[fe.kind] || '#aeb6bf') : steel;
+    for (let v = lo; v <= hi; v++) { col[v * 3] = c.r; col[v * 3 + 1] = c.g; col[v * 3 + 2] = c.b; }
+  }
+  G.attributes.color.needsUpdate = true;
+  const any = selF.size > 0;
+  base.material.transparent = any && ghost; base.material.opacity = any && ghost ? .13 : 1; base.material.depthWrite = !(any && ghost); base.material.needsUpdate = true;
+  cap.visible = secOn && !(any && ghost);
+  edges.material.opacity = any && ghost ? .22 : .55;
+  if (any) { hl.geometry.setIndex(new THREE.BufferAttribute(trisOf(selF), 1)); hl.visible = true; } else hl.visible = false;
+}
+function trisOf(faceSet) {
+  let n = 0; faceSet.forEach(f => n += (MESH.starts[f + 1] - MESH.starts[f]) * 3);
+  const out = new Uint32Array(n); let o = 0;
+  faceSet.forEach(f => { out.set(MESH.idx.subarray(MESH.starts[f] * 3, MESH.starts[f + 1] * 3), o); o += (MESH.starts[f + 1] - MESH.starts[f]) * 3; });
+  return out;
+}
+function selFeatures() {
+  if (!sel) return [];
+  const [ty, id] = sel.split(':');
+  if (ty === 'f') return [id];
+  if (ty === 't') return TOOL[id] ? TOOL[id].features : [];
+  return SETUP[id] ? SETUP[id].feature_ids : [];
+}
+function selFaces() { const s = new Set(); selFeatures().forEach(id => (FEAT[id] ? FEAT[id].face_ids : []).forEach(f => s.add(f))); return s; }
+
+/* camera */
+let fly = null;
+const VIEWS = {iso: [1, .9, 1.15], top: [.0001, 1, .0001], bottom: [.0001, -1, .0002], front: [.0001, .2, 1], back: [.0001, .2, -1], side: [1, .2, .0001]};
+function boxOfFaces(fs) {
+  const b = new THREE.Box3(), p = MESH.pos, v = new THREE.Vector3();
+  fs.forEach(f => { const [lo, hi] = faceVerts[f]; for (let i = lo; i <= hi && hi >= 0; i++) { v.set(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]); b.expandByPoint(v); } });
+  return b;
+}
+function view(name, faces, instant) {
+  const b = faces && faces.size ? boxOfFaces(faces) : BOX;
+  const c = b.getCenter(new THREE.Vector3()), sz = b.getSize(new THREE.Vector3()).length();
+  const all = BOX.getSize(new THREE.Vector3()).length();
+  const dir = name ? new THREE.Vector3(...VIEWS[name]).normalize() : cam.position.clone().sub(ctl.target).normalize();
+  const dist = Math.max(sz, all * .35) * .62 / Math.tan(cam.fov * Math.PI / 360) + 2;
+  const p1 = c.clone().add(dir.multiplyScalar(dist));
+  if (instant) { cam.position.copy(p1); ctl.target.copy(c); return; }
+  fly = {p0: cam.position.clone(), t0: ctl.target.clone(), p1, t1: c, t: performance.now()};
+}
+document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => view(b.dataset.view, selFaces())));
+$('#bFit').addEventListener('click', () => view(null, selFaces()));
+$('#bRot').addEventListener('click', e => { ctl.autoRotate = !ctl.autoRotate; e.currentTarget.classList.toggle('on', ctl.autoRotate); });
+$('#bGhost').addEventListener('click', e => { ghost = !ghost; e.currentTarget.classList.toggle('on', ghost); paint(); });
+$('#bCol').addEventListener('click', e => { colourMap = !colourMap; e.currentTarget.classList.toggle('on', colourMap); paint(); });
+$('#bClr').addEventListener('click', clearSel);
+$('#bSec').addEventListener('click', e => {
+  secOn = !secOn; e.currentTarget.classList.toggle('on', secOn); $('#secp').hidden = !secOn;
+  if (secOn && ![...document.querySelectorAll('#secp input[type=checkbox]')].some(c => c.checked)) document.querySelector('#secp input[type=checkbox][data-ax=z]').checked = true;
+  applyClip(); paint();
+});
+document.querySelectorAll('#secp input').forEach(i => i.addEventListener('input', () => {
+  if (i.type === 'range') { document.querySelector(`#secp output[data-ax=${i.dataset.ax}]`).textContent = (+i.value).toFixed(2); document.querySelector(`#secp input[type=checkbox][data-ax=${i.dataset.ax}]`).checked = true; }
+  applyClip();
+}));
+$('#bFlip').addEventListener('click', () => { flip = !flip; applyClip(); });
+function applyClip() {
+  active = [];
+  document.querySelectorAll('#secp input[type=checkbox]').forEach(c => {
+    const a = c.dataset.ax, v = +document.querySelector(`#secp input[type=range][data-ax=${a}]`).value, s = flip ? 1 : -1;
+    const n = {x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1]}[a];
+    planes[a].normal.set(n[0] * s, n[1] * s, n[2] * s); planes[a].constant = -s * v;
+    if (c.checked && secOn) active.push(planes[a]);
+  });
+  [base, cap, hl, hov].forEach(m => m && (m.material.clippingPlanes = active)); if (edges) edges.material.clippingPlanes = active;
+}
+
+function select(key, frame) {
+  sel = key; if (!key.startsWith('f:')) pinned = null;
+  renderList(); showCard(key); paint();
+  if (frame) view(null, selFaces());
+}
+function clearSel() { sel = null; pinned = null; $('#card').hidden = true; setHover(null); renderList(); paint(); view('iso'); }
+
+/* hover */
+const ray = new THREE.Raycaster(), mp = new THREE.Vector2(); let down = null, hovFace = -1;
+function faceOfTri(t) { const s = MESH.starts; let lo = 0, hi = s.length - 2; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (s[m] <= t) lo = m; else hi = m - 1; } return lo; }
+function pick(ev) {
+  const r = cv.getBoundingClientRect(); mp.set((ev.clientX - r.left) / r.width * 2 - 1, -(ev.clientY - r.top) / r.height * 2 + 1);
+  ray.setFromCamera(mp, cam);
+  const targets = base.material.transparent ? [hl] : [base];
+  const hits = ray.intersectObjects(targets, false).filter(h => active.every(p => p.distanceToPoint(h.point) >= -1e-6));
+  if (!hits.length) return -1;
+  const h = hits[0];
+  if (h.object === hl) { const tri = h.faceIndex; const arr = hl.geometry.index.array; const v = arr[tri * 3];
+    for (let f = 0; f < faceVerts.length; f++) if (v >= faceVerts[f][0] && v <= faceVerts[f][1]) return f; return -1; }
+  return faceOfTri(h.faceIndex);
+}
+function setHover(f) {
+  if (dimLine) { root.remove(dimLine); dimLine.geometry.dispose(); dimLine = null; }
+  hovFace = f ?? -1;
+  if (f == null || f < 0) { hov.visible = false; dimChip.style.display = 'none'; return null; }
+  hov.geometry.setIndex(new THREE.BufferAttribute(MESH.idx.subarray(MESH.starts[f] * 3, MESH.starts[f + 1] * 3), 1)); hov.visible = true;
+  const info = R.faces[f];
+  if (info.dl) {
+    const g = new THREE.BufferGeometry().setFromPoints(info.dl.map(p => new THREE.Vector3(...p)));
+    dimLine = new THREE.Line(g, new THREE.LineBasicMaterial({color: 0xffb300, depthTest: false})); dimLine.renderOrder = 10; root.add(dimLine);
+    dimLine.userData.mid = new THREE.Vector3(...info.dl[0]).add(new THREE.Vector3(...info.dl[1])).multiplyScalar(.5);
+    dimChip.textContent = info.big; dimChip.style.display = 'block';
+  } else dimChip.style.display = 'none';
+  return info;
+}
+function placeChip() { if (!dimLine || dimChip.style.display === 'none') return; const w = dimLine.userData.mid.clone().project(cam); const r = cv.getBoundingClientRect(); dimChip.style.left = ((w.x + 1) / 2 * r.width) + 'px'; dimChip.style.top = ((1 - w.y) / 2 * r.height) + 'px'; }
+cv.addEventListener('pointermove', ev => {
+  if (ev.buttons || !MESH) { tip.style.display = 'none'; return; }
+  const f = pick(ev), r = stage.getBoundingClientRect();
+  if (f >= 0) {
+    const info = f === hovFace ? R.faces[f] : setHover(f);
+    tip.innerHTML = `<b>${esc(info.big)}</b>${info.lines.map(l => `<span style="display:block">${esc(l)}</span>`).join('')}${info.call ? `<u>${esc(info.call)}</u>` : ''}`;
+    tip.style.display = 'block'; tip.style.left = Math.min(ev.clientX - r.left + 16, r.width - 340) + 'px'; tip.style.top = Math.min(ev.clientY - r.top + 16, r.height - 140) + 'px'; cv.style.cursor = 'pointer';
+  } else { if (hovFace >= 0) setHover(null); tip.style.display = 'none'; cv.style.cursor = 'grab'; }
+});
+cv.addEventListener('pointerleave', () => { tip.style.display = 'none'; if (!pinned) setHover(null); });
+cv.addEventListener('pointerdown', ev => down = [ev.clientX, ev.clientY]);
+cv.addEventListener('pointerup', ev => {
+  if (!down) return; const moved = Math.hypot(ev.clientX - down[0], ev.clientY - down[1]); down = null; if (moved > 5) return;
+  const f = pick(ev); if (f < 0) return;
+  const info = setHover(f); pinned = info;
+  if (info.k) { tab = 'feat'; document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === 'feat')); select('f:' + info.k, false); }
+});
+
+function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; Rn.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
+const ro = new ResizeObserver(resize); ro.observe(stage);
+(function loop(now) {
+  if (fly) { const u = Math.min(1, (now - fly.t) / 650), e = u < .5 ? 2 * u * u : 1 - ((-2 * u + 2) ** 2) / 2; cam.position.lerpVectors(fly.p0, fly.p1, e); ctl.target.lerpVectors(fly.t0, fly.t1, e); if (u >= 1) fly = null; }
+  ctl.update(); placeChip(); Rn.render(scene, cam); requestAnimationFrame(loop);
+})(performance.now());
+
+/* header actions */
+$('#bXls').addEventListener('click', () => location.href = `/api/jobs/${JOB}/excel`);
+$('#bOff').addEventListener('click', () => location.href = `/api/jobs/${JOB}/offline`);
+$('#bNew').addEventListener('click', () => { location.href = '/'; });
+$('#bPick').addEventListener('click', () => { $('#modal').hidden = false; });
+$('#mCancel').addEventListener('click', () => { $('#modal').hidden = true; });
+$('#mOk').addEventListener('click', async () => {
+  const body = {subgroup: $('#mSel').value, hardness_lo: +$('#mLo').value || null, hardness_hi: +$('#mHi').value || null};
+  const r = await fetch(`/api/jobs/${JOB}/material`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (r.ok) { const j = await r.json(); index(j.result); badge(); sel = null; $('#card').hidden = true; renderList(); paint(); }
+  $('#modal').hidden = true;
+});
+
+/* start */
+if (OFF) {
+  const b64 = window.__MPLAN__.mesh, bin = atob(b64), u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  show(window.__MPLAN__.result, u8.buffer);
+} else {
+  loadMaterials();
+  const q = new URLSearchParams(location.search).get('job');
+  if (q) openJob(q).catch(() => {});
+}
+}

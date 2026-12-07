@@ -142,8 +142,7 @@ def recommend(features, material: Material, machine: str = "standard") -> Plan:
     if material.hardness_hrc is None:
         plan.warnings.append("No hardness on the drawing: hardness gates (BlueLine ≥45 HRC) not applied.")
     R = _Registry()
-    conf = CHART if fam1 == "SilverLine" else CHART
-    by_id = {f.id: f for f in features}
+    conf = CHART
     radii = [f for f in features if f.kind == "concave_radius" and f.axis]
 
     def corner_r(floor):

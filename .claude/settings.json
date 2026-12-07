@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -c \"import json,sys; p=json.load(sys.stdin).get('tool_input',{}).get('file_path',''); bad=('tests/golden/private/' in p) or p.lower().endswith(('.step','.stp','.iges','.igs')); print('Blocked: private golden parts and CAD files are not edited by the agent.', file=sys.stderr) if bad else None; sys.exit(2 if bad else 0)\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && ruff check -q . || true"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && timeout 300 python3 -m pytest -q -x -m 'not e2e' >/tmp/mplanner-stop.log 2>&1 || { tail -20 /tmp/mplanner-stop.log >&2; exit 2; }"
+          }
+        ]
+      }
+    ]
+  }
+}

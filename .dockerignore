@@ -1,0 +1,13 @@
+.git
+.github
+.claude
+**/__pycache__
+.pytest_cache
+.ruff_cache
+tests
+docs
+*.step
+*.stp
+*.iges
+*.igs
+*.pdf
