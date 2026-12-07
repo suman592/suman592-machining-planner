@@ -14,8 +14,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -37,18 +37,27 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      ALL_SECRETS: ${{ toJSON(secrets) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Check secret
+      - name: Find the Hugging Face token secret
         run: |
-          if [ -z "$HF_TOKEN" ]; then
-            echo "::error::Repository secret HF_TOKEN is missing (Settings > Secrets and variables > Actions)."
-            exit 1
-          fi
+          python - <<'EOF'
+          import json, os
+          sec = json.loads(os.environ["ALL_SECRETS"])
+          prefer = ["HF_TOKEN", "HUGGINGFACE_TOKEN", "HF_WRITE_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HF_API_TOKEN"]
+          name = next((n for n in prefer if sec.get(n)), None) or next(
+              (n for n in sorted(sec) if ("HF" in n.upper() or "HUGGING" in n.upper()) and sec[n]), None)
+          if not name:
+              print("::error::No Hugging Face token secret found. Add one named HF_TOKEN under Settings > Secrets and variables > Actions.")
+              raise SystemExit(1)
+          print(f"Using repository secret: {name}")
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"HF_TOKEN={sec[name]}\n")
+          EOF
       - name: Push to Hugging Face Space
         run: |
           pip install -q "huggingface_hub>=0.30"
