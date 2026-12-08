@@ -24,7 +24,19 @@ Uploaded files are analysed in memory and are not stored. Results are cached for
 
 ## Run locally
 
+With Docker (any OS):
+
 ```bash
+docker build -t machining-planner https://github.com/suman592/suman592-machining-planner.git#main
+docker run --rm -p 7860:7860 machining-planner
+# open http://localhost:7860
+```
+
+Without Docker (Python 3.11 or 3.12):
+
+```bash
+git clone https://github.com/suman592/suman592-machining-planner
+cd suman592-machining-planner
 sudo apt install poppler-utils           # pdftotext for drawings
 pip install -e ".[dev]"
 uvicorn mplanner.api:app --reload --port 7860
@@ -43,4 +55,4 @@ The same engine is exposed as an MCP server at `/mcp` (streamable HTTP). It is o
 
 ## Deployment
 
-Every push to `main` runs lint and tests in GitHub Actions, then pushes the app to a private Hugging Face Space (`<hf-user>/machining-planner`, Docker SDK) using the `HF_TOKEN` repository secret.
+Every push to `main` runs lint and tests in GitHub Actions. Deployment to a private Hugging Face Space (`<hf-user>/machining-planner`, Docker SDK) uses the `Secret_TOKEN` repository secret and runs only when the repository variable `DEPLOY_HF` is `true`. Docker Spaces need a Hugging Face PRO account.
