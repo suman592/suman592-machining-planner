@@ -34,8 +34,8 @@ jobs:
 
   deploy:
     needs: test
-    # Hugging Face Docker Spaces need a PRO account. Turn deploys on by setting the repo variable DEPLOY_HF=true.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_HF == 'true'
+    # Hugging Face Docker Spaces need a PRO account (active on Ekalavya92). Set repo variable DEPLOY_HF=false to pause deploys.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_HF != 'false'
     runs-on: ubuntu-latest
     env:
       HF_TOKEN: ${{ secrets.Secret_TOKEN || secrets.HF_TOKEN || secrets.HUGGINGFACE_TOKEN || secrets.HF_WRITE_TOKEN || secrets.HUGGING_FACE_HUB_TOKEN || secrets.HUGGINGFACE_HUB_TOKEN || secrets.HF_API_TOKEN || secrets.HUGGING_FACE_TOKEN || secrets.HF_SECRET || secrets.HF_WRITE || secrets.HUGGINGFACE_WRITE_TOKEN || secrets.HF_ACCESS_TOKEN }}

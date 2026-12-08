@@ -55,4 +55,4 @@ The same engine is exposed as an MCP server at `/mcp` (streamable HTTP). It is o
 
 ## Deployment
 
-Every push to `main` runs lint and tests in GitHub Actions. Deployment to a private Hugging Face Space (`<hf-user>/machining-planner`, Docker SDK) uses the `Secret_TOKEN` repository secret and runs only when the repository variable `DEPLOY_HF` is `true`. Docker Spaces need a Hugging Face PRO account.
+Every push to `main` runs lint and tests in GitHub Actions. Deployment to a private Hugging Face Space (`<hf-user>/machining-planner`, Docker SDK) uses the `Secret_TOKEN` repository secret and runs on every push to `main` (set the repository variable `DEPLOY_HF` to `false` to pause it). Docker Spaces need a Hugging Face PRO account.
