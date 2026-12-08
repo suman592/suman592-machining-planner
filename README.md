@@ -6,7 +6,7 @@ colorTo: gray
 sdk: docker
 app_port: 7860
 pinned: false
-short_description: 3D model to machining features, operations and CERATIZIT tooling
+short_description: 3D model to machining operations and CERATIZIT tools
 ---
 
 # Machining Planner
