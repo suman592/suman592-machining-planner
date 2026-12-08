@@ -70,3 +70,33 @@ jobs:
           print(f"Deployed: https://huggingface.co/spaces/{repo}")
           print(f"App URL:  https://{user.lower()}-machining-planner.hf.space")
           EOF
+      - name: Wait for the Space to build and start
+        run: |
+          python - <<'EOF'
+          import os, time, urllib.request
+          from huggingface_hub import HfApi
+          tok = os.environ["HF_TOKEN"]
+          api = HfApi(token=tok)
+          repo = f"{api.whoami()['name']}/machining-planner"
+          stage = None
+          for _ in range(80):  # up to ~20 min
+              stage = api.get_space_runtime(repo).stage
+              print("Space stage:", stage, flush=True)
+              if stage in ("RUNNING", "BUILD_ERROR", "RUNTIME_ERROR", "CONFIG_ERROR"):
+                  break
+              time.sleep(15)
+          if stage != "RUNNING":
+              for kind in ("build", "run"):
+                  try:
+                      req = urllib.request.Request(f"https://huggingface.co/api/spaces/{repo}/logs/{kind}",
+                                                   headers={"Authorization": f"Bearer {tok}"})
+                      with urllib.request.urlopen(req, timeout=20) as r:
+                          lines = r.read().decode("utf-8", "replace").splitlines()
+                      print(f"--- last {kind} log lines ---")
+                      print("\n".join(lines[-60:]))
+                  except Exception as e:  # noqa: BLE001
+                      print(f"no {kind} log: {e}")
+              print(f"::error::Space did not start (stage {stage}).")
+              raise SystemExit(1)
+          print("::notice::Space is RUNNING")
+          EOF
