@@ -10,8 +10,32 @@ import subprocess
 import sys
 import tempfile
 import time
+import json
+import urllib.request
+import uuid
 
-import httpx
+
+def get(url, timeout=10):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return r.status, r.read()
+
+
+def getj(url):
+    return json.loads(get(url)[1])
+
+
+def post_multipart(url, files, data):
+    b = uuid.uuid4().hex
+    body = b''
+    for k, v in data.items():
+        body += f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    for k, (fn, content) in files.items():
+        body += (f'--{b}\r\nContent-Disposition: form-data; name="{k}"; filename="{fn}"\r\n'
+                 'Content-Type: application/octet-stream\r\n\r\n').encode() + content + b'\r\n'
+    body += f'--{b}--\r\n'.encode()
+    req = urllib.request.Request(url, data=body, headers={'Content-Type': f'multipart/form-data; boundary={b}'})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read())
 
 PORT = 17999
 here = pathlib.Path(sys.executable).resolve().parent
@@ -38,20 +62,19 @@ try:
     base = f"http://127.0.0.1:{PORT}"
     for _ in range(120):
         try:
-            if httpx.get(base + "/healthz", timeout=1).json().get("app") == "machining-planner":
+            if json.loads(get(base + "/healthz", 1)[1]).get("app") == "machining-planner":
                 break
         except Exception:  # noqa: BLE001
-            time.sleep(0.5)
+            pass
+        time.sleep(0.5)
     else:
         raise SystemExit("server did not start")
-    assert httpx.get(base + "/").status_code == 200
-    assert httpx.get(base + "/static/vendor/three.min.js").status_code == 200
-    r = httpx.post(base + "/api/analyze", files={"model": ("smoke.step", step.read_bytes())},
-                   data={"subgroup": "P.1.2", "machine": "standard"}, timeout=30)
-    r.raise_for_status()
-    jid = r.json()["job_id"]
+    assert get(base + "/")[0] == 200
+    assert get(base + "/static/vendor/three.min.js")[0] == 200
+    jid = post_multipart(base + "/api/analyze", {"model": ("smoke.step", step.read_bytes())},
+                         {"subgroup": "P.1.2", "machine": "standard"})["job_id"]
     for _ in range(240):
-        j = httpx.get(f"{base}/api/jobs/{jid}").json()
+        j = getj(f"{base}/api/jobs/{jid}")
         if j["status"] in ("done", "error"):
             break
         time.sleep(0.5)
@@ -60,9 +83,9 @@ try:
     holes = [f for f in res["features"] if f["kind"] == "hole"]
     assert holes and abs(holes[0]["dims"]["diameter"] - 3.3) < 0.01, holes
     assert res["plan"]["tools"], "no tools recommended"
-    assert len(httpx.get(f"{base}/api/jobs/{jid}/mesh.bin").content) > 1000
-    xl = httpx.get(f"{base}/api/jobs/{jid}/excel")
-    assert xl.status_code == 200 and xl.content[:2] == b"PK"
+    assert len(get(f"{base}/api/jobs/{jid}/mesh.bin")[1]) > 1000
+    st, xl = get(f"{base}/api/jobs/{jid}/excel")
+    assert st == 200 and xl[:2] == b"PK"
     print(f"SMOKE OK: {len(res['features'])} features, {len(res['plan']['tools'])} tools, {res['seconds']} s")
 finally:
     srv.terminate()
