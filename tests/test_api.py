@@ -27,7 +27,7 @@ def upload(client, path, **form):
 
 
 def test_health(client):
-    assert client.get("/healthz").json() == {"ok": True}
+    assert client.get("/healthz").json()["ok"] is True
 
 
 def test_materials_list(client):

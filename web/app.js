@@ -360,6 +360,8 @@ if (OFF) {
   for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
   show(window.__MPLAN__.result, u8.buffer);
 } else {
+  const beat = () => fetch('/api/heartbeat', {method: 'POST'}).catch(() => {});
+  beat(); setInterval(beat, 15000);
   loadMaterials();
   const q = new URLSearchParams(location.search).get('job');
   if (q) openJob(q).catch(() => {});

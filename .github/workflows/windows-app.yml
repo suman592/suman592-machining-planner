@@ -1,0 +1,66 @@
+name: windows-app
+
+on:
+  push:
+    branches: [main]
+    paths: ["mplanner/**", "web/**", "packaging/windows/**", "pyproject.toml", ".github/workflows/windows-app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-app
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Assemble app (embedded Python, deps, poppler)
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./packaging/windows/build.ps1
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          "APP_VERSION=$ver" >> $env:GITHUB_ENV
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=$ver" packaging\windows\installer.iss
+          if ($LASTEXITCODE) { throw "ISCC failed" }
+          Get-ChildItem dist
+      - name: Install silently and smoke-test the installed app
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\mp-test' -Wait
+          if (-not (Test-Path C:\mp-test\python\pythonw.exe)) { throw "install failed" }
+          Push-Location C:\mp-test\src
+          & C:\mp-test\python\python.exe "$env:GITHUB_WORKSPACE\packaging\windows\smoke.py"
+          if ($LASTEXITCODE) { throw "smoke test failed" }
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MachiningPlanner-Setup
+          path: dist/*.exe
+          retention-days: 14
+      - name: Publish release "desktop-latest"
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete desktop-latest --yes --cleanup-tag 2>$null
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          gh release create desktop-latest (Get-ChildItem dist\*.exe).FullName `
+            --target ${{ github.sha }} --prerelease `
+            --title "Machining Planner for Windows (latest, $sha)" `
+            --notes "Windows installer built from $sha. Double-click to install; no admin rights needed. Runs fully on your PC."

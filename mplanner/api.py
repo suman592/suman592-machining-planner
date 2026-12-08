@@ -80,9 +80,16 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             raise HTTPException(409, "The analysis has not finished.")
         return j
 
+    app.state.last_beat = time.time()
+
     @app.get("/healthz")
     def health():
-        return {"ok": True}
+        return {"ok": True, "app": "machining-planner"}
+
+    @app.post("/api/heartbeat", status_code=204)
+    def heartbeat():
+        app.state.last_beat = time.time()
+        return Response(status_code=204)
 
     @app.get("/", response_class=HTMLResponse)
     def index():

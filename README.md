@@ -56,3 +56,7 @@ The same engine is exposed as an MCP server at `/mcp` (streamable HTTP). It is o
 ## Deployment
 
 Every push to `main` runs lint and tests in GitHub Actions. Deployment to a private Hugging Face Space (`<hf-user>/machining-planner`, Docker SDK) uses the `Secret_TOKEN` repository secret and runs on every push to `main` (set the repository variable `DEPLOY_HF` to `false` to pause it). Docker Spaces need a Hugging Face PRO account.
+
+## Windows desktop app
+
+Every change to `main` also builds a Windows installer (`windows-app` workflow) and publishes it as the **desktop-latest** release. It installs per user (no admin rights), adds Start-menu and desktop shortcuts, and runs fully offline: embedded Python, OpenCascade and pdftotext are included. The app opens in its own window (Microsoft Edge app mode) and stops by itself about a minute after the window is closed. Data and logs: `%LOCALAPPDATA%\MachiningPlanner`.
