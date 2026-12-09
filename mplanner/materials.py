@@ -13,7 +13,7 @@ DATA = pathlib.Path(__file__).parent / "data" / "materials.yaml"
 
 @functools.lru_cache(maxsize=1)
 def library() -> dict:
-    return yaml.safe_load(DATA.read_text())
+    return yaml.safe_load(DATA.read_text(encoding="utf-8"))
 
 
 @dataclass

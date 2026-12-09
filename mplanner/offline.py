@@ -9,10 +9,10 @@ WEB = pathlib.Path(__file__).resolve().parent.parent / "web"
 
 
 def build_offline(result: dict, mesh: bytes) -> str:
-    html = (WEB / "index.html").read_text()
-    three = (WEB / "vendor" / "three.min.js").read_text()
-    orbit = (WEB / "vendor" / "OrbitControls.js").read_text()
-    app = (WEB / "app.js").read_text()
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    three = (WEB / "vendor" / "three.min.js").read_text(encoding="utf-8")
+    orbit = (WEB / "vendor" / "OrbitControls.js").read_text(encoding="utf-8")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
     payload = json.dumps({"result": result, "mesh": base64.b64encode(mesh).decode()}).replace("</", "<\\/")
     html = html.replace('<script src="/static/vendor/three.min.js"></script>', f"<script>{three}</script>")
     html = html.replace('<script src="/static/vendor/OrbitControls.js"></script>', f"<script>{orbit}</script>")

@@ -196,7 +196,7 @@ def create_app(store: JobStore | None = None) -> FastAPI:
         entry = {"feature_id": c.feature_id, "field": c.field, "value": c.value, "note": c.note, "at": time.time()}
         j.corrections.append(entry)
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        with open(DATA_DIR / "corrections.jsonl", "a") as fh:  # no file content, only the model hash + correction
+        with open(DATA_DIR / "corrections.jsonl", "a", encoding="utf-8") as fh:  # no file content, only the model hash + correction
             fh.write(json.dumps({"model": j.key[:16], **entry}) + "\n")
         return {"ok": True, "count": len(j.corrections)}
 
