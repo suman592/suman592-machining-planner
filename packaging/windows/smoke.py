@@ -86,6 +86,9 @@ try:
     assert len(get(f"{base}/api/jobs/{jid}/mesh.bin")[1]) > 1000
     st, xl = get(f"{base}/api/jobs/{jid}/excel")
     assert st == 200 and xl[:2] == b"PK"
+    st, off = get(f"{base}/api/jobs/{jid}/offline")
+    assert st == 200 and b"__MPLAN__" in off and b'data-tab="dyn"' in off
+    assert "dynamic" in res
     print(f"SMOKE OK: {len(res['features'])} features, {len(res['plan']['tools'])} tools, {res['seconds']} s")
 finally:
     srv.terminate()

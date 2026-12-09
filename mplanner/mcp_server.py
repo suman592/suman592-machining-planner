@@ -67,6 +67,12 @@ def build_mcp(store: JobStore):
         return {"family_basis": p["family_basis"], "tools": p["tools"], "warnings": p["warnings"]}
 
     @mcp.tool()
+    def get_dynamic_milling(job_id: str) -> list:
+        """Dynamic (trochoidal) milling options for slots, cavities and deep shoulders: CCR family, cutter Ø,
+        cutting length, ap / ae, chip-thinning factor, entry, and the conventional step it replaces."""
+        return _job(job_id).analysis.result.get("dynamic", [])
+
+    @mcp.tool()
     def explain_recommendation(job_id: str, item_id: str) -> dict:
         """Why a feature (e.g. H3) got its tools, or why a tool (e.g. T05) was chosen."""
         r = _job(job_id).analysis.result

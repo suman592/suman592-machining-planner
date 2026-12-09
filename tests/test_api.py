@@ -85,3 +85,21 @@ def test_correction_is_stored(client, part_thru_hole):
     assert r.status_code == 200
     again = client.get(f"/api/jobs/{job['id']}").json()
     assert again["result"]["corrections"][0]["value"] == "Pin hole"
+
+
+def test_exports_with_non_ascii_file_name(client, part_thru_hole, tmp_path):
+    p = tmp_path / "Bauteil_Ø3,3_größe – Ä.step"
+    p.write_bytes(part_thru_hole.read_bytes())
+    job = wait(client, upload(client, p, subgroup="P.1.2").json()["job_id"])
+    for kind in ("excel", "offline"):
+        r = client.get(f"/api/jobs/{job['id']}/{kind}")
+        assert r.status_code == 200, kind
+        cd = r.headers["content-disposition"]
+        assert "filename*=UTF-8''" in cd and cd.isascii()
+
+
+def test_offline_export_contains_dynamic_tab(client, part_deep_slot):
+    job = wait(client, upload(client, part_deep_slot, subgroup="P.1.2").json()["job_id"])
+    assert job["result"]["dynamic"]
+    off = client.get(f"/api/jobs/{job['id']}/offline").text
+    assert 'data-tab="dyn"' in off and '"dynamic"' in off

@@ -17,6 +17,7 @@ Upload a 3D model (STEP / STP / IGES) and, optionally, its drawing PDF. The app 
 - **Material** read from the drawing on every upload and matched to the CERATIZIT ISO subgroup library. There is no default material: if the drawing does not state one, tooling is withheld until the user picks it.
 - **Setups and operations** in machining order, with 3+2 tilts where needed and Wire EDM where milling is not practical.
 - **CERATIZIT tooling**: SC drills (WTX-UNI, WTX-180, WTX-Ti, WTX-Deep UNI), SilverLine / BlueLine / HCR / ISO S end mills by series band, SC reamers in 1/100 mm sizes, thread mills. Every tool carries a confidence tag; article numbers are never invented.
+- **Dynamic (trochoidal) milling layer**: slots, cavities and deep open shoulders are classified from the walls around each floor; where a dynamic path pays off (depth ≥ 1×D) the app proposes it next to the conventional roughing step: CCR family by material (CCR UNI, CCR VA, CCR TI, CCR H, CCR ALU), cutter Ø ≤ 70 % of the width, cutting-length class, ap / axial levels, ae band, chip-thinning feed factor and entry, with CERATIZIT reference cases.
 - **3D planner**: click an operation, tool or feature to highlight its faces; hover any face for its real dimension; 360° view, x-ray, colour map and section planes.
 - **Exports**: Excel workbook (feature register, operation plan, tool list, surface dimensions, cutting-data sheet) and a single-file offline HTML planner.
 
@@ -59,4 +60,4 @@ Every push to `main` runs lint and tests in GitHub Actions. Deployment to a priv
 
 ## Windows desktop app
 
-Every change to `main` also builds a Windows installer (`windows-app` workflow) and publishes it as the **desktop-latest** release. It installs per user (no admin rights), adds Start-menu and desktop shortcuts, and runs fully offline: embedded Python, OpenCascade and pdftotext are included. The app opens in its own window (Microsoft Edge app mode) and stops by itself about a minute after the window is closed. Data and logs: `%LOCALAPPDATA%\MachiningPlanner`.
+Every change to `main` also builds a Windows installer (`windows-app` workflow) and publishes it as the **desktop-latest** release. It installs per user (no admin rights), adds Start-menu and desktop shortcuts, and runs fully offline: embedded Python, OpenCascade and pdftotext are included. The app opens in its own window (Microsoft Edge app mode) and its engine stops when that window is closed; it never stops while an analysis runs. Data and logs: `%LOCALAPPDATA%\MachiningPlanner`.

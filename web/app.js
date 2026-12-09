@@ -2,7 +2,7 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const OFF = !!window.__MPLAN__;
-let JOB = null, R = null, FEAT = {}, TOOL = {}, SETUP = {}, MESH = null;
+let JOB = null, R = null, FEAT = {}, TOOL = {}, SETUP = {}, DYN = {}, DYNF = {}, MESH = null;
 let tab = 'ops', sel = null, pinned = null;
 
 /* ---------------- upload ---------------- */
@@ -64,6 +64,10 @@ function index(result) {
   R.features.forEach(f => FEAT[f.id] = f);
   R.plan.tools.forEach(t => TOOL[t.id] = t);
   R.setups.forEach(s => SETUP[s.id] = s);
+  DYN = {}; DYNF = {};
+  (R.dynamic || []).forEach(o => { DYN[o.id] = o; o.feature_ids.forEach(f => (DYNF[f] = DYNF[f] || []).push(o.id)); });
+  const dt = document.querySelector('.tabs button[data-tab=dyn]');
+  if (dt) dt.textContent = `Dynamic (${(R.dynamic || []).length})`;
 }
 function show(result, buf) {
   index(result);
@@ -97,6 +101,11 @@ function renderList() {
         h += row('f:' + fid, '  ' + fid, `${s.action} – ${FEAT[fid] ? FEAT[fid].label : ''}`, `${s.tool.id} ${s.tool.type}${s.tool.dia ? ' Ø' + s.tool.dia : ''} · ${s.tool.family}`);
       }));
     });
+  } else if (tab === 'dyn') {
+    const ds = R.dynamic || [];
+    if (!ds.length) h += `<p class="note" style="padding:10px">${R.material.status !== 'resolved' ? 'Pick the material first: dynamic milling options need it.' : 'No slot, cavity or shoulder here is deep enough (≥ 1×D) for dynamic milling to pay off. Conventional roughing is the better choice.'}</p>`;
+    else h += `<p class="note" style="padding:8px 10px">Trochoidal / dynamic roughing as an alternative to the conventional step. Click an area to compare.</p>`;
+    ds.forEach(o => h += row('d:' + o.id, o.id, o.label, `${o.tool.family.split(' (')[0]} Ø${o.tool.dia} · ${o.tool.cutting_length.split(' ')[0]} · ae ${o.strategy.ae_pct}%`, '#7c4dff'));
   } else if (tab === 'tools') {
     R.plan.tools.forEach(t => h += row('t:' + t.id, t.id, `${t.type}${t.dia ? ' Ø' + t.dia : ''}`, `${t.family} · ${t.reach}`));
   } else {
@@ -128,6 +137,7 @@ function showCard(key) {
     const pin = pinned ? `<div style="margin:6px 0;padding:8px 10px;border-radius:7px;background:light-dark(#fff6e0,#2b2412);border-left:3px solid var(--amber)"><b>Picked surface: ${esc(pinned.big)}</b>${pinned.lines.map(l => `<div style="font-size:13px">${esc(l)}</div>`).join('')}${pinned.call ? `<div style="font-size:13px;color:var(--red)">${esc(pinned.call)}</div>` : ''}</div>` : '';
     h = `<h2><span class="k">${esc(id)}</span>${esc(f.label)}</h2><div class="sub">${esc(f.kind.replace('_', ' '))}${f.qty > 1 ? ' · ' + f.qty + ' places' : ''}</div>${pin}
       <dl>${dimsTable(f.dims)}<dt>Setup</dt><dd class="chips">${st ? chip('o:' + st.id, st.id + ' ' + st.name) : '–'}</dd>
+      ${DYNF[id] ? `<dt>Dynamic</dt><dd class="chips">${DYNF[id].map(d => chip('d:' + d, d + ' trochoidal option')).join('')}</dd>` : ''}
       <dt>Steps</dt><dd>${steps.map(s => `<div>${esc(s.action)} → <button class="lnk" data-key="t:${esc(s.tool.id)}" style="border:0;background:none;color:var(--red);padding:0">${esc(s.tool.id)}</button> ${esc(s.tool.family)}</div>`).join('') || '–'}</dd></dl>
       ${OFF ? '' : `<form class="fix" id="fix"><select id="fixField"><option value="label">Name</option><option value="kind">Feature type</option><option value="tool">Tool</option><option value="note">Note</option></select><input id="fixVal" placeholder="Correction"><button class="hbtn">Save</button></form>`}`;
   } else if (ty === 't') {
@@ -135,6 +145,19 @@ function showCard(key) {
     h = `<h2><span class="k">${esc(id)}</span>${esc(t.type)}${t.dia ? ' Ø' + esc(t.dia) : ''}</h2><div class="sub">${esc(t.family)}</div>
       <dl><dt>Reach</dt><dd>${esc(t.reach)}</dd><dt>Why</dt><dd>${esc(t.reason)}</dd><dt>Alternative</dt><dd>${esc(t.alternative)}</dd>
       <dt>Confidence</dt><dd>${esc(t.confidence)}</dd><dt>Cuts</dt><dd class="chips">${t.features.map(f => chip('f:' + f, f + ' ' + (FEAT[f] ? FEAT[f].label : ''))).join('')}</dd></dl>`;
+  } else if (ty === 'd') {
+    const o = DYN[id], t = o.tool, st = o.strategy, g = o.geometry;
+    h = `<h2><span class="k">${esc(id)}</span>Dynamic milling – ${esc(o.area)}</h2><div class="sub">${esc(o.label)}</div>
+      <table class="cmp"><tr><th></th><th>Conventional</th><th>Dynamic (trochoidal)</th></tr>
+      <tr><td>Tool</td><td>${esc(o.conventional)}</td><td><b>${esc(t.family)}</b> Ø${t.dia}${t.flutes ? ', Z' + t.flutes : ''}, ${esc(t.cutting_length)}, ${esc(t.corner)}</td></tr>
+      <tr><td>Axial</td><td>≤ 1×D per level</td><td>ap ${st.ap} mm × ${st.axial_levels} level(s) – full flute</td></tr>
+      <tr><td>Radial</td><td>high engagement</td><td>ae ${st.ae} mm (${st.ae_pct} % of D; band ${st.ae_band_pct[0]}–${st.ae_band_pct[1]} %)</td></tr>
+      <tr><td>Feed</td><td>catalogue fz</td><td>catalogue fz × <b>${st.chip_thinning_k}</b> (chip thinning)</td></tr></table>
+      <dl><dt>Entry</dt><dd>${esc(st.entry)}</dd><dt>Path</dt><dd>${esc(st.path)}</dd><dt>Chips</dt><dd>${esc(st.chips)}</dd>
+      <dt>Alternative</dt><dd>${esc(t.alternative)}</dd><dt>Why</dt><dd>${o.why.map(w => `<div>• ${esc(w)}</div>`).join('')}</dd>
+      <dt>Areas</dt><dd class="chips">${o.feature_ids.map(f => chip('f:' + f, f + ' ' + (FEAT[f] ? FEAT[f].label : ''))).join('')}</dd>
+      <dt>Confidence</dt><dd>${esc(o.confidence)}</dd>
+      <dt>Reference</dt><dd>${o.references.map(r => `<div><b>${esc(r.source)}</b> (${esc(r.material)}, ${esc(r.tool)}): ${esc(r.conventional)} → ${esc(r.dynamic)}; ${esc(r.result)}.</div>`).join('')}</dd></dl>`;
   } else {
     const s = SETUP[id];
     const tools = [...new Set(R.plan.steps.filter(x => s.feature_ids.includes(x.feature_id)).map(x => x.tool.id))];
@@ -231,6 +254,7 @@ function selFeatures() {
   const [ty, id] = sel.split(':');
   if (ty === 'f') return [id];
   if (ty === 't') return TOOL[id] ? TOOL[id].features : [];
+  if (ty === 'd') return DYN[id] ? DYN[id].feature_ids : [];
   return SETUP[id] ? SETUP[id].feature_ids : [];
 }
 function selFaces() { const s = new Set(); selFeatures().forEach(id => (FEAT[id] ? FEAT[id].face_ids : []).forEach(f => s.add(f))); return s; }
@@ -342,8 +366,32 @@ const ro = new ResizeObserver(resize); ro.observe(stage);
 })(performance.now());
 
 /* header actions */
-$('#bXls').addEventListener('click', () => location.href = `/api/jobs/${JOB}/excel`);
-$('#bOff').addEventListener('click', () => location.href = `/api/jobs/${JOB}/offline`);
+function toast(msg, bad) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = false;
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, bad ? 12000 : 4000);
+}
+async function download(path, fallback, btn) {
+  // fetch + blob keeps the planner on screen; a failed request never replaces the page
+  btn.disabled = true; const old = btn.textContent; btn.textContent = 'Preparing…';
+  try {
+    const r = await fetch(path);
+    if (!r.ok) throw new Error(r.status === 404 ? 'This analysis has expired. Run it again.' : `Export failed (HTTP ${r.status}).`);
+    const blob = await r.blob();
+    const cd = r.headers.get('Content-Disposition') || '';
+    const m5987 = /filename\*=UTF-8''([^;]+)/i.exec(cd), m = /filename="?([^";]+)"?/i.exec(cd);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = m5987 ? decodeURIComponent(m5987[1]) : m ? m[1] : fallback;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast(`Saved ${a.download} to your Downloads folder.`);
+  } catch (e) {
+    toast(e instanceof TypeError ? 'The planner engine is not running. Close this window and open Machining Planner again.' : e.message, true);
+  } finally { btn.disabled = false; btn.textContent = old; }
+}
+const stem = () => (R ? R.file.replace(/\.[^.]+$/, '') : 'part');
+$('#bXls').addEventListener('click', e => download(`/api/jobs/${JOB}/excel`, stem() + '_machining_plan.xlsx', e.currentTarget));
+$('#bOff').addEventListener('click', e => download(`/api/jobs/${JOB}/offline`, stem() + '_planner.html', e.currentTarget));
 $('#bNew').addEventListener('click', () => { location.href = '/'; });
 $('#bPick').addEventListener('click', () => { $('#modal').hidden = false; });
 $('#mCancel').addEventListener('click', () => { $('#modal').hidden = true; });

@@ -60,3 +60,34 @@ def test_upload_and_hover(server, part_thru_hole):
         assert "3.3" in page.inner_text("#card")
         assert not errors, errors
         browser.close()
+
+
+def test_dynamic_tab_and_downloads(server, part_deep_slot):
+    with pw.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"chromium unavailable: {e}")
+        page = browser.new_page(viewport={"width": 1300, "height": 800}, accept_downloads=True)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(server)
+        page.wait_for_function("document.querySelectorAll('#fMat option').length > 5")
+        page.set_input_files("#fModel", str(part_deep_slot))
+        page.select_option("#fMat", "P.1.2")
+        page.click("#form button[type=submit]")
+        page.wait_for_selector("#app.on", timeout=60000)
+        page.click(".tabs button[data-tab=dyn]")
+        assert "Dynamic (1)" in page.inner_text(".tabs button[data-tab=dyn]")
+        page.locator("#list .item").first.click()
+        card = page.inner_text("#card")
+        assert "Dynamic milling" in card and "CCR UNI" in card and "Conventional" in card
+        url = page.url
+        for btn, ext in (("#bXls", ".xlsx"), ("#bOff", ".html")):
+            with page.expect_download(timeout=30000) as d:
+                page.click(btn)
+            assert d.value.suggested_filename.endswith(ext)
+            assert page.url == url and page.is_visible("#app.on")   # planner stays on screen
+        page.screenshot(path="/tmp/dyn.png")
+        assert not errors, errors
+        browser.close()

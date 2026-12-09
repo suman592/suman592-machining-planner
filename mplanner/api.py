@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import pathlib
+from urllib.parse import quote
 import time
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -46,6 +47,12 @@ def _hard(lo, hi):
     except ValueError:
         raise HTTPException(400, "Hardness must be a whole number of HRC.")
     return None
+
+
+def attachment(name: str) -> dict:
+    """Content-Disposition that survives any file name (RFC 6266 / 5987)."""
+    ascii_name = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in name)
+    return {"Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"}
 
 
 def create_app(store: JobStore | None = None) -> FastAPI:
@@ -161,14 +168,14 @@ def create_app(store: JobStore | None = None) -> FastAPI:
         name = pathlib.Path(j.filename).stem + " Machining Plan.xlsx"
         return Response(build_workbook(j.analysis.result),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+                        headers=attachment(name))
 
     @app.get("/api/jobs/{job_id}/offline")
     def offline(job_id: str):
         j = done_or_409(job_id)
         name = pathlib.Path(j.filename).stem + " 3D Planner.html"
         return HTMLResponse(build_offline(j.analysis.result, j.analysis.mesh),
-                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
+                            headers=attachment(name))
 
     @app.post("/api/jobs/{job_id}/material")
     def material(job_id: str, choice: MaterialChoice):

@@ -76,6 +76,27 @@ def part_pocket(tmp_path):
 
 
 @pytest.fixture
+def part_deep_slot(tmp_path):
+    """Block 60x30x40 with a 10 wide, 20 deep slot open at the top (Y) and both ends (Z)."""
+    s = cut(box(0, 0, 0, 60, 30, 40), box(25, 10, -1, 10, 21, 42))
+    return write_step(s, tmp_path / "dslot.step")
+
+
+@pytest.fixture
+def part_deep_pocket(tmp_path):
+    """Block 60x25x60 with a closed 40x40 pocket 15 deep from the top (floor at Y=10)."""
+    s = cut(box(0, 0, 0, 60, 25, 60), box(10, 10, 10, 40, 16, 40))
+    return write_step(s, tmp_path / "dpocket.step")
+
+
+@pytest.fixture
+def part_step(tmp_path):
+    """Block 60x30x40 with an open shoulder: 15 wide x 18 deep step along one edge (open at the end faces)."""
+    s = cut(box(0, 0, 0, 60, 30, 40), box(46, 12, -1, 15, 19, 42))
+    return write_step(s, tmp_path / "step.step")
+
+
+@pytest.fixture
 def part_undercut(tmp_path):
     """Closed T-slot: 4 wide neck from the top, 10 wide x 2 high undercut below it, closed at both ends."""
     s = cut(box(0, 0, 0, 30, 10, 30), box(13, 5, 5, 4, 6, 20), box(10, 3, 5, 10, 2, 20))

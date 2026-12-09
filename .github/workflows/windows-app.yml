@@ -46,6 +46,8 @@ jobs:
           Push-Location C:\mp-test\src
           & C:\mp-test\python\python.exe "$env:GITHUB_WORKSPACE\packaging\windows\smoke.py"
           if ($LASTEXITCODE) { throw "smoke test failed" }
+          & C:\mp-test\python\python.exe "$env:GITHUB_WORKSPACE\packaging\windows\smoke_desktop.py"
+          if ($LASTEXITCODE) { throw "desktop-mode test failed" }
           Pop-Location
       - uses: actions/upload-artifact@v4
         with:

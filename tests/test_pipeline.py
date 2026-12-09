@@ -38,7 +38,7 @@ def test_workbook_sheets_and_no_formula_errors(cbore_result):
     from mplanner.excel import build_workbook
     data = build_workbook(cbore_result.result)
     wb = load_workbook(io.BytesIO(data))
-    assert wb.sheetnames == ["Overview", "Feature Register", "Operation Plan", "Tool List", "Surface Dimensions", "Cutting Data"]
+    assert wb.sheetnames == ["Overview", "Feature Register", "Operation Plan", "Tool List", "Surface Dimensions", "Cutting Data", "Dynamic Milling"]
 
 
 def test_unresolved_material_still_returns_features(tmp_path):

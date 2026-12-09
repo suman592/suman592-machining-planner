@@ -2,7 +2,8 @@
 
 The server listens on 127.0.0.1 only. The window is Microsoft Edge in app mode (no tabs or
 address bar), with a separate profile. The page sends a heartbeat; when the window has
-been closed and no heartbeat arrives for a minute, the server stops by itself.
+been closed (or, if the window can't be followed, after 30 minutes without activity) the
+server stops by itself. It never stops while an analysis is running.
 """
 from __future__ import annotations
 
@@ -68,26 +69,52 @@ def window_command(edge: pathlib.Path, url: str, profile: pathlib.Path) -> list[
             "--no-default-browser-check", "--window-size=1500,920"]
 
 
-def open_window(url: str, ddir: pathlib.Path) -> None:
+def open_window(url: str, ddir: pathlib.Path):
+    """Open the app window. Returns the Edge process (to follow its lifetime) or None."""
     edge = find_edge()
     if edge:
         kw = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
-        subprocess.Popen(window_command(edge, url, ddir / "window"), **kw)
-    else:
-        webbrowser.open(url)
+        return subprocess.Popen(window_command(edge, url, ddir / "window"), **kw)
+    webbrowser.open(url)
+    return None
 
 
-class IdleWatch:
-    """Stop when no heartbeat has arrived for `timeout` seconds (after a start-up `grace`)."""
+def window_state(proc, launched: float, now: float, exited_at: float | None = None) -> str:
+    """'open' | 'closed' | 'unknown'. Edge exits within seconds when it hands the window to an
+    instance that is already running; then the process says nothing about the window."""
+    if proc is None:
+        return "unknown"
+    if proc.poll() is None:
+        return "open"
+    if exited_at is not None and exited_at - launched < 15:
+        return "unknown"
+    return "closed"
 
-    def __init__(self, timeout: float = 60, grace: float = 45, start: float | None = None):
-        self.timeout, self.grace = timeout, grace
+
+def busy(store) -> bool:
+    return any(getattr(j, "status", "") in ("queued", "running") for j in list(store.jobs.values()))
+
+
+class Lifetime:
+    """When to stop the local engine.
+
+    Follows the app window: stop when it is closed. If the window can't be followed, stop after
+    `idle` seconds without a heartbeat (minimised windows only send one about every minute).
+    Never stop while an analysis is running.
+    """
+
+    def __init__(self, idle: float = 1800, start: float | None = None):
+        self.idle = idle
         self.start = time.time() if start is None else start
 
-    def expired(self, last_beat: float, now: float) -> bool:
-        if now - self.start < max(self.grace, self.timeout):
+    def should_stop(self, now: float, last_beat: float, window: str, busy: bool) -> bool:
+        if busy:
             return False
-        return now - max(last_beat, self.start) > self.timeout
+        if window == "open":
+            return False
+        if window == "closed":
+            return True
+        return now - max(last_beat, self.start) > self.idle
 
 
 def main(argv=None) -> int:
@@ -121,12 +148,19 @@ def main(argv=None) -> int:
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
 
     if not a.server_only:
-        watch = IdleWatch()
+        life = Lifetime()
+        state = {"proc": None, "launched": time.time(), "exited_at": None}
 
         def watchdog():
             while not server.should_exit:
-                time.sleep(5)
-                if watch.expired(app.state.last_beat, time.time()):
+                time.sleep(3)
+                p = state["proc"]
+                if p is not None and state["exited_at"] is None and p.poll() is not None:
+                    state["exited_at"] = time.time()
+                    print(f"window process exited after {state['exited_at'] - state['launched']:.0f} s", flush=True)
+                w = window_state(p, state["launched"], time.time(), state["exited_at"])
+                if life.should_stop(time.time(), app.state.last_beat, w, busy(app.state.store)):
+                    print(f"stopping: window {w}", flush=True)
                     server.should_exit = True
 
         def opener():
@@ -134,7 +168,8 @@ def main(argv=None) -> int:
                 if server.started:
                     break
                 time.sleep(0.05)
-            open_window(f"http://127.0.0.1:{port}/", ddir)
+            state["launched"] = time.time()
+            state["proc"] = open_window(f"http://127.0.0.1:{port}/", ddir)
 
         threading.Thread(target=watchdog, daemon=True).start()
         threading.Thread(target=opener, daemon=True).start()

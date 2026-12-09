@@ -63,12 +63,46 @@ def test_window_command_uses_app_mode(tmp_path):
     assert any(a.startswith("--user-data-dir=") for a in cmd)
 
 
-def test_idle_watch():
-    w = desktop.IdleWatch(timeout=60, grace=30, start=0.0)
-    assert not w.expired(last_beat=0.0, now=25)        # within grace
-    assert not w.expired(last_beat=40.0, now=90)       # recent beat
-    assert w.expired(last_beat=40.0, now=101)          # silent > 60 s
-    assert not w.expired(last_beat=0.0, now=59)        # no beat yet, still within timeout
+def test_lifetime_follows_the_window():
+    L = desktop.Lifetime(idle=1800, start=0.0)
+    # window open: never stop, even with no heartbeat for a long time (minimised windows throttle timers)
+    assert not L.should_stop(now=5000, last_beat=0, window="open", busy=False)
+    # window closed: stop
+    assert L.should_stop(now=5000, last_beat=4990, window="closed", busy=False)
+    # but never while an analysis is running
+    assert not L.should_stop(now=5000, last_beat=0, window="closed", busy=True)
+
+
+def test_lifetime_without_window_tracking_uses_long_idle():
+    L = desktop.Lifetime(idle=1800, start=0.0)
+    assert not L.should_stop(now=600, last_beat=0, window="unknown", busy=False)     # 10 min silent: keep
+    assert not L.should_stop(now=1900, last_beat=1000, window="unknown", busy=False)  # beat 15 min ago: keep
+    assert L.should_stop(now=3000, last_beat=1000, window="unknown", busy=False)      # 33 min silent: stop
+    assert not L.should_stop(now=3000, last_beat=1000, window="unknown", busy=True)
+
+
+def test_window_state_from_process():
+    class P:
+        def __init__(self, rc):
+            self.rc = rc
+
+        def poll(self):
+            return self.rc
+    assert desktop.window_state(None, launched=0, now=100) == "unknown"
+    assert desktop.window_state(P(None), launched=0, now=100) == "open"
+    assert desktop.window_state(P(0), launched=0, now=100) == "closed"
+    # Edge handed the window to an already-running instance and exited at once: can't track it
+    assert desktop.window_state(P(0), launched=0, now=100, exited_at=3) == "unknown"
+
+
+def test_busy_detects_running_jobs():
+    from mplanner.jobs import JobStore
+    st = JobStore()
+    assert desktop.busy(st) is False
+    class J:
+        status = "running"
+    st.jobs["x"] = J()
+    assert desktop.busy(st) is True
 
 
 def test_data_dir_windows(monkeypatch, tmp_path):

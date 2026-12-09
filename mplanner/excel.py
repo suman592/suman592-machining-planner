@@ -180,6 +180,45 @@ def build_workbook(result: dict) -> bytes:
     lr = 6 + len(crows)
     cd.cell(lr, 1, "n = Vc·1000/(π·Dc); vf = fz·Z·n for milling, f·n for drilling / reaming. Flute counts are "
                    "typical – check the article.").font = Font(name=ARIAL, size=10)
+
+    dy = wb.create_sheet("Dynamic Milling")
+    _title(dy, "Dynamic (trochoidal) milling options",
+           "Alternative to conventional roughing for slots, cavities and deep shoulders. Enter catalogue Vc and fz "
+           "(at ae ≥ 50 %) in the yellow cells; fz is raised by the chip-thinning factor k.")
+    dopts = result.get("dynamic", [])
+    drows = []
+    for o in dopts:
+        t, st, g = o["tool"], o["strategy"], o["geometry"]
+        drows.append((o["id"], o["area"], ", ".join(o["feature_ids"]), g["width"] or None, g["depth"], t["family"],
+                      t["alternative"], t["dia"], t["flutes"], t["cutting_length"], st["ap"], st["axial_levels"],
+                      st["ae"], st["ae_pct"] / 100, st["chip_thinning_k"], st["entry"], o["conventional"],
+                      None, None, None, None, None, o["confidence"]))
+    if not drows:
+        drows.append(("—", "No area qualifies (needs a resolved material and a slot, cavity or shoulder at least 1×D deep)",
+                      *[None] * 21))
+    hdr = ["ID", "Area", "Features", "Width (mm)", "Depth (mm)", "CCR family", "Alternative", "Ø Dc", "Flutes Z",
+           "Cutting length", "ap (mm)", "Axial levels", "ae (mm)", "ae % of D", "Chip thinning k", "Entry",
+           "Conventional roughing (from plan)", "Vc (m/min)", "fz catalogue", "fz dynamic", "n (rpm)", "vf (mm/min)",
+           "Confidence"]
+    _table(dy, 4, hdr, drows, [6, 18, 14, 9, 9, 26, 20, 7, 8, 14, 8, 8, 8, 9, 10, 34, 40, 10, 10, 10, 10, 11, 30],
+           inputs=(9, 18, 19) if dopts else ())
+    for r in range(5, 5 + len(drows)):
+        if not dopts:
+            break
+        dy.cell(r, 14).number_format = "0%"
+        dy.cell(r, 20, f"=IF(S{r}>0,S{r}*O{r},0)").number_format = "0.000"
+        dy.cell(r, 21, f"=IF(AND(H{r}>0,R{r}>0),R{r}*1000/(PI()*H{r}),0)").number_format = "#,##0"
+        dy.cell(r, 22, f"=IF(AND(T{r}>0,I{r}>0),T{r}*I{r}*U{r},0)").number_format = "#,##0"
+    rr = 6 + len(drows)
+    dy.cell(rr, 1, "Reference cases").font = Font(name=ARIAL, bold=True, size=11, color=RED)
+    from .dynamic import REFERENCES
+    _table(dy, rr + 1, ["Source", "Material", "Tool", "Conventional", "Dynamic", "Result"],
+           [(x["source"], x["material"], x["tool"], x["conventional"], x["dynamic"], x["result"]) for x in REFERENCES],
+           [6, 18, 14, 9, 9, 26])
+    dy.freeze_panes = "C5"
+    dy.cell(rr + 5, 1, "k = D / (2·√(ae·(D−ae))) for ae < D/2. Cutter ≤ 70 % of the width; full flute length in one cut; "
+                       "climb milling; CAM dynamic / adaptive path with constant engagement. Flutes shown only where "
+                       "CERATIZIT states them (CCR-UNI 6, CCR-AL 4).").font = Font(name=ARIAL, size=10)
     for ws in wb.worksheets:
         ws.sheet_view.showGridLines = False
     buf = io.BytesIO()
