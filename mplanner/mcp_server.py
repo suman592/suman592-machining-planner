@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import os
 import time
 
@@ -108,19 +109,21 @@ def build_mcp(store: JobStore):
 
 
 class TokenGate:
-    """ASGI wrapper: require 'Authorization: Bearer $MCP_TOKEN'."""
+    """ASGI wrapper: require 'Authorization: Bearer <MCP_TOKEN or a valid licence key>'."""
 
-    def __init__(self, app):
-        self.app = app
+    def __init__(self, app, check=None):
+        self.app, self.check = app, check
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             token = os.environ.get("MCP_TOKEN")
-            if not token:
+            if not token and self.check is None:
                 await JSONResponse({"detail": "MCP is disabled: set MCP_TOKEN on the server."}, 503)(scope, receive, send)
                 return
             auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode()
-            if auth != f"Bearer {token}":
+            bearer = auth[7:] if auth.startswith("Bearer ") else ""
+            ok = (token and hmac.compare_digest(bearer, token)) or (self.check is not None and bearer and self.check(bearer))
+            if not ok:
                 await JSONResponse({"detail": "Missing or wrong MCP token."}, 401)(scope, receive, send)
                 return
         await self.app(scope, receive, send)

@@ -408,6 +408,20 @@ if (OFF) {
   for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
   show(window.__MPLAN__.result, u8.buffer);
 } else {
+  // licence session: show who is signed in; any expired/revoked session goes back to sign-in
+  const _fetch = window.fetch.bind(window);
+  window.fetch = async (...a) => {
+    const r = await _fetch(...a);
+    if (r.status === 401 && !String(a[0]).startsWith('/api/me')) location.href = '/login';
+    return r;
+  };
+  fetch('/api/me').then(r => r.json().then(j => ({ok: r.ok, j}))).then(({ok, j}) => {
+    if (!j.licensing) return;
+    if (!ok) { location.href = '/login'; return; }
+    $('#userChip').textContent = j.admin ? 'Owner' : `Licensed to ${j.name}${j.expires ? ' · until ' + j.expires : ''}`;
+    $('#userChip').hidden = false; $('#bOut').hidden = false;
+    $('#bOut').onclick = () => fetch('/api/logout', {method: 'POST'}).then(() => location.href = '/login');
+  }).catch(() => {});
   const beat = () => fetch('/api/heartbeat', {method: 'POST'}).catch(() => {});
   beat(); setInterval(beat, 15000);
   loadMaterials();

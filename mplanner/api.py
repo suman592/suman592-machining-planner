@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import pathlib
 from urllib.parse import quote
 import time
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import licensing as lic
 from .excel import build_workbook
 from .jobs import JobStore
 from .materials import from_subgroup, library
@@ -29,6 +31,22 @@ class MaterialChoice(BaseModel):
     hardness_lo: int | None = None
     hardness_hi: int | None = None
     machine: str = "standard"
+
+
+class KeyIn(BaseModel):
+    key: str
+    accept_terms: bool = False
+
+
+class NewLicence(BaseModel):
+    name: str
+    email: str = ""
+    days: int | None = 365
+    note: str = ""
+
+
+class Days(BaseModel):
+    days: int = 365
 
 
 class Correction(BaseModel):
@@ -62,16 +80,168 @@ def create_app(store: JobStore | None = None) -> FastAPI:
 
     store = store or JobStore()
     mcp, mcp_asgi = build_mcp(store)
+    licensing = lic.enabled()
+    reg = lic.Registry(lic.default_store()) if licensing else None
+    sessions = lic.Sessions(os.environ["ADMIN_KEY"]) if licensing else None
+    limiter = lic.FailLimiter()
 
     @asynccontextmanager
     async def lifespan(_app):
+        stop = asyncio.Event()
+
+        async def flusher():  # batch usage-log writes (at most one store commit a minute)
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), 60)
+                except asyncio.TimeoutError:
+                    pass
+                if reg:
+                    await asyncio.to_thread(reg.flush)
+
+        task = asyncio.create_task(flusher())
         async with mcp.session_manager.run():
             yield
+        stop.set()
+        await task
 
     app = FastAPI(title="Machining Planner", version="0.1.0", lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1024)
-    app.mount("/mcp", TokenGate(mcp_asgi))
+    app.mount("/mcp", TokenGate(mcp_asgi, check=(lambda k: reg.verify(k) is not None) if licensing else None))
     app.state.store = store
+    app.state.registry = reg
+
+    OPEN = {"/login", "/admin", "/healthz", "/api/login", "/api/logout", "/api/me", "/api/admin/login", "/favicon.ico"}
+
+    def who(request: Request):
+        c = sessions.read(request.cookies.get("mp_s"))
+        if not c:
+            return None
+        if c.get("adm"):
+            return {"id": "OWNER", "name": "Owner (admin)", "admin": True, "expires": None}
+        rec = reg.get_valid(c.get("lid", ""))
+        return rec and {"id": rec["id"], "name": rec["name"], "admin": False, "expires": rec.get("expires")}
+
+    @app.middleware("http")
+    async def gate(request: Request, call_next):
+        request.state.user = None
+        if not licensing:
+            if os.environ.get("SPACE_ID") and request.url.path != "/healthz":  # hosted: never run unlocked
+                return HTMLResponse("<h1>Machining Planner is locked</h1><p>Set the <b>ADMIN_KEY</b> secret in the "
+                                    "Space settings to turn on licence keys, then restart the Space.</p>", 503)
+            return await call_next(request)
+        path = request.url.path
+        if path.startswith("/mcp"):
+            return await call_next(request)
+        user = who(request)
+        request.state.user = user
+        if path.startswith("/api/admin/") and path != "/api/admin/login":
+            if not (user and user["admin"]):
+                return JSONResponse({"detail": "Owner sign-in required."}, 401)
+        elif path not in OPEN and not user:
+            if path == "/" or path.endswith(".html"):
+                return RedirectResponse("/login", 307)
+            return JSONResponse({"detail": "Licence sign-in required."}, 401)
+        return await call_next(request)
+
+    def _cookie(resp, request, token, ttl):
+        https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+        resp.set_cookie("mp_s", token, max_age=ttl, httponly=True, samesite="lax", secure=https, path="/")
+        return resp
+
+    def _ip(request):
+        return (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0]
+
+    def stamp(request):
+        u = getattr(request.state, "user", None)
+        return u["name"] if u else None
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_page():
+        return FileResponse(WEB / "login.html")
+
+    @app.get("/admin", response_class=HTMLResponse)
+    def admin_page():
+        return FileResponse(WEB / "admin.html")
+
+    @app.get("/api/me")
+    def me(request: Request):
+        if not licensing:
+            return {"licensing": False}
+        u = request.state.user
+        if not u:
+            return JSONResponse({"licensing": True, "detail": "not signed in", "terms": lic.TERMS}, 401)
+        return {"licensing": True, **u}
+
+    @app.post("/api/login")
+    def login(body: KeyIn, request: Request):
+        if not licensing:
+            raise HTTPException(400, "Licensing is not enabled on this server.")
+        ip = _ip(request)
+        if limiter.blocked(ip):
+            raise HTTPException(429, "Too many wrong keys. Try again in 15 minutes.")
+        if not body.accept_terms:
+            raise HTTPException(400, "Please accept the licence terms.")
+        rec = reg.verify(body.key)
+        if not rec:
+            limiter.fail(ip)
+            raise HTTPException(401, "This licence key is not valid, has expired or was revoked.")
+        reg.touch(rec["id"], terms=True)
+        reg.log(rec["id"], "login")
+        return _cookie(JSONResponse({"name": rec["name"]}), request, sessions.issue({"lid": rec["id"]}, lic.USER_TTL),
+                       lic.USER_TTL)
+
+    @app.post("/api/logout")
+    def logout():
+        r = JSONResponse({"ok": True})
+        r.delete_cookie("mp_s", path="/")
+        return r
+
+    @app.post("/api/admin/login")
+    def admin_login(body: KeyIn, request: Request):
+        if not licensing:
+            raise HTTPException(400, "Licensing is not enabled on this server.")
+        ip = _ip(request)
+        if limiter.blocked(ip):
+            raise HTTPException(429, "Too many wrong keys. Try again in 15 minutes.")
+        if not hmac.compare_digest(body.key.strip(), os.environ["ADMIN_KEY"]):
+            limiter.fail(ip)
+            raise HTTPException(401, "Wrong admin key.")
+        return _cookie(JSONResponse({"ok": True}), request, sessions.issue({"adm": 1}, lic.ADMIN_TTL), lic.ADMIN_TTL)
+
+    @app.get("/api/admin/licences")
+    def lic_list():
+        return reg.public()
+
+    @app.post("/api/admin/licences")
+    def lic_new(body: NewLicence):
+        if not body.name.strip():
+            raise HTTPException(400, "Name is required.")
+        rec, key = reg.create(body.name, body.email, body.days, body.note)
+        return {**{k: v for k, v in rec.items() if k != "key_hash"}, "key": key}
+
+    def _rec(lid):
+        if lid not in reg.records:
+            raise HTTPException(404, "Unknown licence.")
+        return lid
+
+    @app.post("/api/admin/licences/{lid}/revoke")
+    def lic_revoke(lid: str):
+        reg.revoke(_rec(lid))
+        return {"ok": True}
+
+    @app.post("/api/admin/licences/{lid}/restore")
+    def lic_restore(lid: str):
+        reg.restore(_rec(lid))
+        return {"ok": True}
+
+    @app.post("/api/admin/licences/{lid}/extend")
+    def lic_extend(lid: str, body: Days):
+        reg.extend(_rec(lid), body.days)
+        return {"ok": True}
+
+    @app.get("/api/admin/usage")
+    def lic_usage():
+        return reg.usage[-500:]
     if (WEB / "vendor").exists():
         app.mount("/static", StaticFiles(directory=WEB), name="static")
 
@@ -109,7 +279,7 @@ def create_app(store: JobStore | None = None) -> FastAPI:
                 "grades": [{"designation": g["designation"], "subgroup": g["subgroup"]} for g in lib["grades"]]}
 
     @app.post("/api/analyze")
-    async def analyze_ep(model: UploadFile = File(...), drawing: UploadFile | None = File(None),
+    async def analyze_ep(request: Request, model: UploadFile = File(...), drawing: UploadFile | None = File(None),
                          subgroup: str = Form(""), hardness_lo: str = Form(""), hardness_hi: str = Form(""),
                          machine: str = Form("standard")):
         name = model.filename or "model.step"
@@ -133,6 +303,9 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             store.jobs.pop(job.id, None)
             store.by_key.pop(job.key, None)
             raise HTTPException(400, job.error)
+        u = request.state.user
+        if reg and u and not u["admin"]:
+            reg.log(u["id"], "analyze", name)
         return {"job_id": job.id, "cached": cached}
 
     @app.get("/api/jobs/{job_id}")
@@ -163,18 +336,18 @@ def create_app(store: JobStore | None = None) -> FastAPI:
                         headers={"Cache-Control": "private, max-age=86400"})
 
     @app.get("/api/jobs/{job_id}/excel")
-    def excel(job_id: str):
+    def excel(job_id: str, request: Request):
         j = done_or_409(job_id)
         name = pathlib.Path(j.filename).stem + " Machining Plan.xlsx"
-        return Response(build_workbook(j.analysis.result),
+        return Response(build_workbook(j.analysis.result, licensed_to=stamp(request)),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers=attachment(name))
 
     @app.get("/api/jobs/{job_id}/offline")
-    def offline(job_id: str):
+    def offline(job_id: str, request: Request):
         j = done_or_409(job_id)
         name = pathlib.Path(j.filename).stem + " 3D Planner.html"
-        return HTMLResponse(build_offline(j.analysis.result, j.analysis.mesh),
+        return HTMLResponse(build_offline(j.analysis.result, j.analysis.mesh, licensed_to=stamp(request)),
                             headers=attachment(name))
 
     @app.post("/api/jobs/{job_id}/material")

@@ -62,11 +62,14 @@ jobs:
           api.create_repo(repo, repo_type="space", space_sdk="docker", private=True, exist_ok=True)
           api.upload_folder(
               repo_id=repo, repo_type="space", folder_path=".",
-              allow_patterns=["Dockerfile", ".dockerignore", "README.md", "pyproject.toml", "mplanner/**", "web/**"],
+              allow_patterns=["Dockerfile", ".dockerignore", "README.md", "LICENSE", "pyproject.toml", "mplanner/**", "web/**"],
               ignore_patterns=["**/__pycache__/**", "*.step", "*.stp", "*.iges", "*.igs", "*.pdf"],
               delete_patterns=["mplanner/**", "web/**"],
               commit_message=f"Deploy {os.environ['GITHUB_SHA'][:7]}",
           )
+          # licence records live in a private dataset so they survive restarts and rebuilds
+          api.add_space_variable(repo, "LICENCE_STORE_REPO", f"{user}/machining-planner-licences")
+          api.add_space_secret(repo, "LICENCE_STORE_TOKEN", os.environ["HF_TOKEN"])
           print(f"Deployed: https://huggingface.co/spaces/{repo}")
           print(f"App URL:  https://{user.lower()}-machining-planner.hf.space")
           EOF

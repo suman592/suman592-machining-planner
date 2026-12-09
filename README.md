@@ -6,6 +6,7 @@ colorTo: gray
 sdk: docker
 app_port: 7860
 pinned: false
+license: other
 short_description: 3D model to machining operations and CERATIZIT tools
 ---
 
@@ -22,6 +23,14 @@ Upload a 3D model (STEP / STP / IGES) and, optionally, its drawing PDF. The app 
 - **Exports**: Excel workbook (feature register, operation plan, tool list, surface dimensions, cutting-data sheet) and a single-file offline HTML planner.
 
 Uploaded files are analysed in memory and are not stored. Results are cached for 24 h by file hash.
+
+## Licence keys (hosted version)
+
+The hosted app is locked until the Space has an `ADMIN_KEY` secret. Then every user signs in with a personal
+licence key (`MPL-XXXX-XXXX-XXXX-XXXX`). The owner creates, revokes and extends keys on `/admin`, and sees who
+analysed which file and when. Only key hashes are stored, in a private dataset (`<hf-user>/machining-planner-licences`).
+Exports are stamped "Licensed to <name>". MCP clients use their licence key as the bearer token.
+Your own desktop copy needs no key. Proprietary: see `LICENSE`.
 
 ## Run locally
 

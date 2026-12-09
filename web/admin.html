@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Machining Planner – licences</title>
+<style>
+:root{--red:#e2001a;--ink:#1f2327;--mute:#5d6670;--line:#dfe3e8;--bg:#f4f5f7;--ok:#1b7f3b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);font:14px/1.5 "Segoe UI",system-ui,-apple-system,Arial,sans-serif;color:var(--ink)}
+header{background:#fff;border-bottom:1px solid var(--line);padding:14px 24px;display:flex;gap:16px;align-items:center}
+header h1{margin:0;font-size:20px}header h1 b{color:var(--red)}
+header a{margin-left:auto;color:var(--mute)}
+main{max-width:1180px;margin:0 auto;padding:20px 24px}
+section{background:#fff;border-radius:12px;padding:18px 20px;margin-bottom:18px;box-shadow:0 2px 10px rgba(0,0,0,.04)}
+h2{margin:0 0 12px;font-size:16px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+.row label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mute)}
+input{padding:9px 10px;border:1px solid var(--line);border-radius:7px;font:inherit;min-width:0}
+button{padding:9px 14px;border:0;border-radius:7px;background:var(--red);color:#fff;font:600 14px inherit;cursor:pointer}
+button.ghost{background:#fff;color:var(--ink);border:1px solid var(--line);font-weight:500;padding:5px 9px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:600;font-size:12px}
+.st{font-weight:600}.st.active{color:var(--ok)}.st.revoked,.st.expired{color:#b00016}
+.newkey{display:none;margin-top:14px;padding:14px;border-radius:9px;background:#fff6e0;border-left:4px solid #f2b134}
+.newkey code{font:700 20px ui-monospace,Consolas,monospace;letter-spacing:.05em}
+.err{color:#b00016;min-height:20px;margin-top:8px}
+#login{max-width:420px;margin:60px auto}
+.scroll{max-height:420px;overflow:auto}
+</style>
+</head>
+<body>
+<header><h1><b>Machining</b> Planner · Licences</h1><a href="/">Open the planner</a></header>
+<main>
+  <section id="login">
+    <h2>Owner sign-in</h2>
+    <form id="lf" class="row"><label style="flex:1">Admin key<input id="ak" type="password" autocomplete="current-password" required></label><button>Sign in</button></form>
+    <div class="err" id="lerr"></div>
+  </section>
+
+  <div id="panel" hidden>
+    <section>
+      <h2>New licence</h2>
+      <form id="nf" class="row">
+        <label style="flex:2">Name<input id="nName" required placeholder="e.g. Asha Rao"></label>
+        <label style="flex:2">Email<input id="nMail" type="email" placeholder="optional"></label>
+        <label style="width:110px">Valid (days)<input id="nDays" type="number" min="1" value="365"></label>
+        <label style="flex:2">Note<input id="nNote" placeholder="team, region…"></label>
+        <button>Create key</button>
+      </form>
+      <div class="newkey" id="newkey">
+        New key for <b id="kName"></b>: <code id="kVal"></code> <button class="ghost" id="kCopy" type="button">Copy</button>
+        <div style="margin-top:6px;font-size:13px">Shown once only. Send it to the user privately; it cannot be recovered later (create a new one instead).</div>
+      </div>
+      <div class="err" id="nerr"></div>
+    </section>
+
+    <section>
+      <h2>Licences</h2>
+      <div class="scroll"><table><thead><tr><th>ID</th><th>Name</th><th>Email / note</th><th>Key ends</th><th>Status</th><th>Expires</th><th>Analyses</th><th>Last used</th><th>Terms accepted</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    </section>
+
+    <section>
+      <h2>Recent activity</h2>
+      <div class="scroll"><table><thead><tr><th>Time</th><th>User</th><th>Event</th><th>File</th></tr></thead><tbody id="usage"></tbody></table></div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const api = (p, body) => fetch(p, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+
+async function load() {
+  const r = await api('/api/admin/licences');
+  if (r.status === 401) { $('#login').hidden = false; $('#panel').hidden = true; return; }
+  $('#login').hidden = true; $('#panel').hidden = false;
+  const rows = await r.json();
+  $('#rows').innerHTML = rows.map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.name)}</td><td>${esc(x.email)}${x.note ? '<br><span style="color:#5d6670">' + esc(x.note) + '</span>' : ''}</td>
+    <td><code>…${esc(x.hint)}</code></td><td class="st ${x.status}">${x.status}</td><td>${esc(x.expires || 'never')}</td><td>${x.uses || 0}</td>
+    <td>${esc(x.last_used || '–')}</td><td>${esc(x.terms_accepted || '–')}</td>
+    <td style="white-space:nowrap">${x.status === 'revoked' ? `<button class="ghost" data-a="restore" data-id="${x.id}">Restore</button>` : `<button class="ghost" data-a="revoke" data-id="${x.id}">Revoke</button>`}
+    <button class="ghost" data-a="extend" data-id="${x.id}">+1 year</button></td></tr>`).join('') || '<tr><td colspan="10">No licences yet.</td></tr>';
+  const u = await (await api('/api/admin/usage')).json();
+  $('#usage').innerHTML = u.slice().reverse().map(e => `<tr><td>${esc(e.time)}</td><td>${esc(e.name)} (${esc(e.id)})</td><td>${esc(e.event)}</td><td>${esc(e.file)}</td></tr>`).join('') || '<tr><td colspan="4">No activity yet.</td></tr>';
+}
+$('#lf').addEventListener('submit', async e => {
+  e.preventDefault();
+  const r = await api('/api/admin/login', {key: $('#ak').value});
+  if (r.ok) { $('#ak').value = ''; load(); } else $('#lerr').textContent = (await r.json()).detail || 'Sign-in failed.';
+});
+$('#nf').addEventListener('submit', async e => {
+  e.preventDefault();
+  const r = await api('/api/admin/licences', {name: $('#nName').value, email: $('#nMail').value, days: +$('#nDays').value || null, note: $('#nNote').value});
+  const j = await r.json();
+  if (!r.ok) { $('#nerr').textContent = j.detail || 'Could not create the licence.'; return; }
+  $('#nerr').textContent = ''; $('#kName').textContent = j.name; $('#kVal').textContent = j.key; $('#newkey').style.display = 'block';
+  $('#nf').reset(); $('#nDays').value = 365; load();
+});
+$('#kCopy').addEventListener('click', () => navigator.clipboard.writeText($('#kVal').textContent));
+$('#rows').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-a]'); if (!b) return;
+  const a = b.dataset.a, id = b.dataset.id;
+  if (a === 'revoke' && !confirm(`Revoke ${id}? The user is locked out immediately.`)) return;
+  await api(`/api/admin/licences/${id}/${a}`, a === 'extend' ? {days: 365} : {});
+  load();
+});
+load();
+</script>
+</body>
+</html>
