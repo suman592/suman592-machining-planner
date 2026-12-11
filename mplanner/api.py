@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import ctdata
 from . import licensing as lic
 from .excel import build_workbook
 from .jobs import JobStore
@@ -109,6 +110,8 @@ def create_app(store: JobStore | None = None) -> FastAPI:
     app.mount("/mcp", TokenGate(mcp_asgi, check=(lambda k: reg.verify(k) is not None) if licensing else None))
     app.state.store = store
     app.state.registry = reg
+    data = ctdata.DataHub()
+    app.state.data = data
 
     OPEN = {"/login", "/admin", "/healthz", "/api/login", "/api/logout", "/api/me", "/api/admin/login", "/favicon.ico"}
 
@@ -208,18 +211,25 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             raise HTTPException(401, "Wrong admin key.")
         return _cookie(JSONResponse({"ok": True}), request, sessions.issue({"adm": 1}, lic.ADMIN_TTL), lic.ADMIN_TTL)
 
+    def _need_reg():
+        if not reg:
+            raise HTTPException(404, "Licence keys are off on this copy (no ADMIN_KEY).")
+
     @app.get("/api/admin/licences")
     def lic_list():
+        _need_reg()
         return reg.public()
 
     @app.post("/api/admin/licences")
     def lic_new(body: NewLicence):
+        _need_reg()
         if not body.name.strip():
             raise HTTPException(400, "Name is required.")
         rec, key = reg.create(body.name, body.email, body.days, body.note)
         return {**{k: v for k, v in rec.items() if k != "key_hash"}, "key": key}
 
     def _rec(lid):
+        _need_reg()
         if lid not in reg.records:
             raise HTTPException(404, "Unknown licence.")
         return lid
@@ -241,7 +251,36 @@ def create_app(store: JobStore | None = None) -> FastAPI:
 
     @app.get("/api/admin/usage")
     def lic_usage():
+        _need_reg()
         return reg.usage[-500:]
+
+    # ---------- CERATIZIT data (owner) ----------
+    @app.get("/api/admin/data")
+    def data_status():
+        return data.status()
+
+    @app.post("/api/admin/data/toolfinder")
+    async def data_toolfinder():
+        try:
+            tf = await asyncio.to_thread(ctdata.fetch_toolfinder)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, f"Could not read the Toolfinder site: {e}")
+        await asyncio.to_thread(data.import_toolfinder, tf)
+        return data.status()
+
+    @app.post("/api/admin/data/guide")
+    async def data_guide(file: UploadFile = File(...)):
+        raw = await file.read()
+        if len(raw) > 30 * 1024 * 1024:
+            raise HTTPException(400, "The file is larger than 30 MB.")
+        try:
+            gd = await asyncio.to_thread(ctdata.parse_guide, raw.decode("utf-8", "replace"))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        await asyncio.to_thread(data.import_guide, gd)
+        return data.status()
     if (WEB / "vendor").exists():
         app.mount("/static", StaticFiles(directory=WEB), name="static")
 

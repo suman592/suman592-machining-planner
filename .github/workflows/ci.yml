@@ -69,6 +69,7 @@ jobs:
           )
           # licence records live in a private dataset so they survive restarts and rebuilds
           api.add_space_variable(repo, "LICENCE_STORE_REPO", f"{user}/machining-planner-licences")
+          api.add_space_variable(repo, "DATA_STORE_REPO", f"{user}/machining-planner-data")
           api.add_space_secret(repo, "LICENCE_STORE_TOKEN", os.environ["HF_TOKEN"])
           print(f"Deployed: https://huggingface.co/spaces/{repo}")
           print(f"App URL:  https://{user.lower()}-machining-planner.hf.space")

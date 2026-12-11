@@ -40,6 +40,20 @@ th{color:var(--mute);font-weight:600;font-size:12px}
   </section>
 
   <div id="panel" hidden>
+    <section id="dataSec">
+      <h2>CERATIZIT data</h2>
+      <p style="margin:0 0 12px;color:#5d6670">The planner picks article numbers and catalogue cutting data from these two sources. Prices are never imported; field-record notes, machines and competitor names are removed.</p>
+      <table><thead><tr><th>Source</th><th>Version</th><th>Contents</th><th>Imported</th><th></th></tr></thead><tbody id="dataRows"></tbody></table>
+      <div class="row" style="margin-top:12px">
+        <button id="tfBtn" type="button">Refresh from Toolfinder</button>
+        <label style="flex-direction:row;align-items:center;gap:8px;color:#1f2327;font-size:14px">Application Guide MASTER (.html)
+          <input id="gdFile" type="file" accept=".html,.htm"></label>
+        <button id="gdBtn" type="button">Upload guide</button>
+      </div>
+      <div class="err" id="derr"></div>
+    </section>
+
+    <div id="licArea">
     <section>
       <h2>New licence</h2>
       <form id="nf" class="row">
@@ -65,6 +79,7 @@ th{color:var(--mute);font-weight:600;font-size:12px}
       <h2>Recent activity</h2>
       <div class="scroll"><table><thead><tr><th>Time</th><th>User</th><th>Event</th><th>File</th></tr></thead><tbody id="usage"></tbody></table></div>
     </section>
+    </div>
   </div>
 </main>
 <script>
@@ -72,10 +87,30 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const api = (p, body) => fetch(p, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
 
+async function loadData() {
+  const r = await api('/api/admin/data'); if (!r.ok) return;
+  const d = await r.json(), t = d.toolfinder, g = d.guide;
+  $('#dataRows').innerHTML =
+    `<tr><td>Unified Toolfinder</td><td>${t ? esc(t.version) + ' · ' + esc(t.build) : '–'}</td><td>${t ? t.drills.toLocaleString() + ' drills · ' + t.endmills.toLocaleString() + ' end mills' : '<b style="color:#b00016">not loaded</b>'}</td><td>${esc(t ? t.imported : '–')}</td><td></td></tr>` +
+    `<tr><td>Application Guide</td><td>${g ? esc(g.version) + ' · ' + esc(g.built) : '–'}</td><td>${g ? g.families + ' catalogue families · ' + g.field_records + ' field records · ' + g.subgroups + ' subgroups' : '<b style="color:#b00016">not loaded</b>'}</td><td>${esc(g ? g.imported : '–')}</td><td></td></tr>`;
+}
+async function busy(btn, fn) {
+  const old = btn.textContent; btn.disabled = true; btn.textContent = 'Working…'; $('#derr').textContent = '';
+  try { const r = await fn(); const j = await r.json().catch(() => ({})); if (!r.ok) $('#derr').textContent = j.detail || 'Failed.'; else loadData(); }
+  catch { $('#derr').textContent = 'Could not reach the server.'; }
+  btn.disabled = false; btn.textContent = old;
+}
+$('#tfBtn').addEventListener('click', e => busy(e.currentTarget, () => api('/api/admin/data/toolfinder', {})));
+$('#gdBtn').addEventListener('click', e => {
+  const f = $('#gdFile').files[0]; if (!f) { $('#derr').textContent = 'Choose the Application Guide MASTER .html file first.'; return; }
+  const fd = new FormData(); fd.append('file', f);
+  busy(e.currentTarget, () => fetch('/api/admin/data/guide', {method: 'POST', body: fd}));
+});
 async function load() {
   const r = await api('/api/admin/licences');
   if (r.status === 401) { $('#login').hidden = false; $('#panel').hidden = true; return; }
-  $('#login').hidden = true; $('#panel').hidden = false;
+  $('#login').hidden = true; $('#panel').hidden = false; loadData();
+  if (r.status === 404) { $('#licArea').hidden = true; return; }   // desktop copy: no licence keys
   const rows = await r.json();
   $('#rows').innerHTML = rows.map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.name)}</td><td>${esc(x.email)}${x.note ? '<br><span style="color:#5d6670">' + esc(x.note) + '</span>' : ''}</td>
     <td><code>…${esc(x.hint)}</code></td><td class="st ${x.status}">${x.status}</td><td>${esc(x.expires || 'never')}</td><td>${x.uses || 0}</td>
