@@ -274,6 +274,9 @@ def _std_op(op_id, setup_id, kind, regime, fid, f, tl, step, machine, warn, tnum
         p.depth = round(float(depth or 0), 3)
         if kind == "spot":
             p.depth = round(((dims.get("diameter") or d) + 0.2) / 2, 3)
+        elif dims.get("through"):
+            p.depth = round(p.depth + 0.3 * d + 0.5, 3)   # breakthrough: drill point + 0.5 mm
+            notes.append("Through hole: depth includes the drill point and 0.5 mm breakthrough.")
         if kind == "peck_drill":
             p.peck = round(max(0.5, 1.0 * d), 2)
         p.coolant = "through" if (tl.get("article") or {}).get("coolant") else "flood"

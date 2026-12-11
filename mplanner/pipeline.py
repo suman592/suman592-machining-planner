@@ -27,6 +27,8 @@ class Analysis:
     result: dict
     mesh: bytes
     features: list = field(default_factory=list)
+    shape: object = field(default=None, repr=False)   # kept in memory only, for toolpath generation
+    faces: list = field(default=None, repr=False)
 
 
 def choose_material(drawing_material: Material, subgroup: str | None, hardness) -> Material:
@@ -99,7 +101,7 @@ def analyze(model_bytes: bytes, filename: str, drawing_bytes: bytes | None = Non
         "seconds": round(time.time() - t0, 2),
     }
     say("Done", 100)
-    return Analysis(result=result, mesh=mesh, features=features)
+    return Analysis(result=result, mesh=mesh, features=features, shape=shape, faces=faces)
 
 
 def retool(analysis: Analysis, material: Material, machine: str = "standard") -> Analysis:
