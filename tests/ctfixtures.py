@@ -5,6 +5,8 @@ DRILL_HTML = """<html><script>
 const DATA = [{"n":"1060033000","d":3.3,"s":6.0,"o":62.0,"lc":20.0,"lu":14.0,"ld":3,"x":"WTX 3.3 3XD","tp":"SH","p":3257,"f":"WTX UNI","ik":0},
 {"n":"1060033001","d":3.3,"s":6.0,"o":74.0,"lc":32.0,"lu":24.0,"ld":5,"x":"WTX 3.3 5XD","tp":"SH","p":3600,"f":"WTX UNI","ik":1},
 {"n":"1060065000","d":6.5,"s":8.0,"o":79.0,"lc":36.0,"lu":28.0,"ld":3,"x":"WTX 6.5 3XD","tp":"SH","p":4100,"f":"WTX UNI","ik":1},
+{"n":"1063032000","d":3.2,"s":6.0,"o":90.0,"lc":45.0,"lu":38.0,"ld":12,"x":"WTX Deep 3.2 12XD","tp":"SH","p":9000,"f":"WTX Deep UNI","ik":1},
+{"n":"1065032000","d":3.2,"s":6.0,"o":57.0,"lc":12.0,"lu":8.0,"ld":2,"x":"WTX 180 3.2","tp":"SH","p":5000,"f":"WTX 180°","ik":1},
 {"n":"1061065000","d":6.5,"s":8.0,"o":79.0,"lc":36.0,"lu":28.0,"ld":3,"x":"WTX VA 6.5","tp":"SH","p":4300,"f":"WTX VA","ik":1}];
 const drillMaterialFamilyMap = {
   "General": { firstChoice: [], secondChoice: [], thirdChoice: [] },

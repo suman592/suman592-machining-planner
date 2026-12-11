@@ -214,6 +214,21 @@ def dynamic_options(features, material: Material, plan=None) -> list[dict]:
         else:
             continue
         if o:
+            from . import catalog
+            t = o["tool"]
+            r = catalog.pick({"type": "Dynamic milling end mill (trochoidal)", "family": t["family"], "dia": t["dia"],
+                              "reach": f"≥ {o['strategy']['ap'] + 0.5:.1f} mm"}, material)
+            if not r["article"] and t.get("alternative") and t["alternative"] != "—":
+                r2 = catalog.pick({"type": "Dynamic milling end mill (trochoidal)", "family": t["alternative"],
+                                   "dia": t["dia"], "reach": f"≥ {o['strategy']['ap'] + 0.5:.1f} mm"}, material)
+                if r2["article"]:
+                    r2["note"] = f"{t['family'].split(' (')[0]} has no Ø{t['dia']}: {t['alternative']} used."
+                    t["family"], t["alternative"] = t["alternative"], t["family"]
+                    t["flutes"] = None
+                    r = r2
+            t["article"], t["article_note"], t["cutting"] = r["article"], r["note"], r["cutting"]
+            if r["article"] and r["article"].get("z"):
+                t["flutes"] = r["article"]["z"]
             out.append(o)
             used.update(o["feature_ids"])
     out.sort(key=lambda o: o["feature_ids"][0])

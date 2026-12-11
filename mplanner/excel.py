@@ -135,18 +135,35 @@ def build_workbook(result: dict, licensed_to: str | None = None) -> bytes:
                 op.cell(r, c).fill = ALT
 
     tl = wb.create_sheet("Tool List")
-    _title(tl, "Tool list", "Yellow columns: fill in the article number and stock check")
-    trows = [(t["id"], t["type"], t["dia"], t["reach"], t["family"], t["reason"], t["alternative"], t["confidence"],
-              ", ".join(t["features"]), None, None, None) for t in plan["tools"]]
-    _table(tl, 4, ["Tool #", "Tool type", "Ø (mm)", "Reach", "CERATIZIT family / series", "Why", "Alternative",
-                   "Confidence", "Features", "Plan steps", "Article no. (fill in)", "Stock checked? (Y/N)"], trows,
-           [8, 28, 8, 16, 38, 48, 30, 22, 18, 10, 18, 12], inputs=(11, 12))
+    cat = plan.get("catalogue") or {}
+    src = " · ".join(f"{k}: {v.get('version')}" for k, v in cat.items() if v) or "no catalogue data loaded"
+    _title(tl, "Tool list", f"Articles and cutting data from CERATIZIT sources ({src}). Yellow: fill in where empty.")
+
+    def _ev(t):
+        ev = t.get("evidence") or {}
+        if not ev.get("n"):
+            return None
+        s = f"{ev['n']} field record(s): {ev['wins']} win, {ev['critical']} critical, {ev['losses']} loss"
+        return s + (f" · validated {', '.join(ev['validated'][:3])}" if ev.get("validated") else "")
+
+    trows = []
+    for t in plan["tools"]:
+        a, c = t.get("article") or {}, t.get("cutting") or {}
+        trows.append((t["id"], t["type"], t["dia"], t["reach"], t["family"], a.get("art") or None,
+                      a.get("desc") or t.get("note") or None, c.get("vc"), c.get("fz"), c.get("n"), c.get("vf"),
+                      _ev(t), t["reason"], t["alternative"], t["confidence"], ", ".join(t["features"]), None, None))
+    _table(tl, 4, ["Tool #", "Tool type", "Ø (mm)", "Reach", "CERATIZIT family / series", "Article no.", "Description / note",
+                   "Vc (m/min)", "fz (mm)", "n (rpm)", "vf (mm/min)", "Field evidence", "Why", "Alternative",
+                   "Confidence", "Features", "Plan steps", "Stock checked? (Y/N)"], trows,
+           [8, 28, 8, 14, 34, 14, 34, 10, 9, 9, 10, 34, 44, 26, 30, 16, 10, 12], inputs=(18,))
     for r in range(5, 5 + len(trows)):
-        tl.cell(r, 10, f"=COUNTIF('Operation Plan'!$G:$G,A{r})")
+        tl.cell(r, 17, f"=COUNTIF('Operation Plan'!$G:$G,A{r})")
+        if tl.cell(r, 6).value is None:
+            tl.cell(r, 6).fill = PatternFill("solid", fgColor="FFFF00")
     if trows:
         dv = DataValidation(type="list", formula1='"Y,N"', allow_blank=True)
         tl.add_data_validation(dv)
-        dv.add(f"L5:L{4 + len(trows)}")
+        dv.add(f"R5:R{4 + len(trows)}")
 
     sd = wb.create_sheet("Surface Dimensions")
     _title(sd, "Surface dimensions measured from the model", "Identical surfaces grouped (Qty) – same text as the 3D hover")

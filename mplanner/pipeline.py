@@ -13,6 +13,7 @@ from .features import Feature, analyze_features
 from .geometry import bounding_box, face_table, load_shape
 from .materials import Material, from_subgroup
 from .mesh import build_mesh, decode_mesh  # noqa: F401  (re-exported for callers and tests)
+from . import catalog
 from .dynamic import dynamic_options
 from .setups import plan_setups
 from .tooling import recommend
@@ -91,7 +92,7 @@ def analyze(model_bytes: bytes, filename: str, drawing_bytes: bytes | None = Non
                     "callouts": callouts.to_dict()},
         "features": [f.to_dict() for f in features],
         "setups": [s.to_dict() for s in setups],
-        "plan": plan.to_dict(),
+        "plan": catalog.enrich(plan.to_dict(), material),
         "dynamic": dynamic_options(features, material, plan),
         "faces": infos,
         "machine": machine,
@@ -105,7 +106,7 @@ def retool(analysis: Analysis, material: Material, machine: str = "standard") ->
     """Re-run tooling with another material without re-reading the geometry."""
     plan, setups = tooling_block(analysis.features, material, machine)
     analysis.result["material"] = material.to_dict()
-    analysis.result["plan"] = plan.to_dict()
+    analysis.result["plan"] = catalog.enrich(plan.to_dict(), material)
     analysis.result["dynamic"] = dynamic_options(analysis.features, material, plan)
     analysis.result["setups"] = [s.to_dict() for s in setups]
     return analysis

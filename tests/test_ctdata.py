@@ -11,7 +11,7 @@ from mplanner.api import create_app
 
 def test_toolfinder_parse_drops_prices():
     tf = ctdata.parse_toolfinder(DRILL_HTML, ENDMILL_HTML, {"app": "1.5.0", "build": "b1"})
-    assert len(tf["drills"]) == 4 and len(tf["endmills"]) == 6
+    assert len(tf["drills"]) == 6 and len(tf["endmills"]) == 6
     assert tf["drills"][0] == {"art": "1060033000", "dc": 3.3, "shank": 6.0, "oal": 62.0, "lc": 20.0, "lu": 14.0,
                                "ld": 3, "desc": "WTX 3.3 3XD", "shape": "SH", "family": "WTX UNI", "coolant": 0}
     for r in tf["drills"] + tf["endmills"]:
@@ -65,7 +65,7 @@ def desk(tmp_path, monkeypatch):
 def test_data_api_desktop_owner(desk):
     assert desk.get("/api/admin/data").json()["toolfinder"] is None
     r = desk.post("/api/admin/data/toolfinder")
-    assert r.status_code == 200 and r.json()["toolfinder"]["drills"] == 4
+    assert r.status_code == 200 and r.json()["toolfinder"]["drills"] == 6
     r = desk.post("/api/admin/data/guide", files={"file": ("guide.html", GUIDE_HTML.encode())})
     assert r.status_code == 200 and r.json()["guide"]["field_records"] == 2
     bad = desk.post("/api/admin/data/guide", files={"file": ("x.html", b"<html></html>")})

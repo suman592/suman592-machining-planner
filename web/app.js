@@ -107,7 +107,7 @@ function renderList() {
     else h += `<p class="note" style="padding:8px 10px">Trochoidal / dynamic roughing as an alternative to the conventional step. Click an area to compare.</p>`;
     ds.forEach(o => h += row('d:' + o.id, o.id, o.label, `${o.tool.family.split(' (')[0]} Ø${o.tool.dia} · ${o.tool.cutting_length.split(' ')[0]} · ae ${o.strategy.ae_pct}%`, '#7c4dff'));
   } else if (tab === 'tools') {
-    R.plan.tools.forEach(t => h += row('t:' + t.id, t.id, `${t.type}${t.dia ? ' Ø' + t.dia : ''}`, `${t.family} · ${t.reach}`));
+    R.plan.tools.forEach(t => h += row('t:' + t.id, t.id, `${t.type}${t.dia ? ' Ø' + t.dia : ''}`, `${t.article ? t.article.art + ' · ' : ''}${t.family} · ${t.reach}${t.cutting ? ' · Vc ' + t.cutting.vc : ''}`));
   } else {
     KIND_ORDER.forEach(k => {
       const fs = R.features.filter(f => f.kind === k); if (!fs.length) return;
@@ -124,6 +124,22 @@ $('#q').addEventListener('input', renderList);
 $('#list').addEventListener('click', e => { const b = e.target.closest('.item'); if (b) select(b.dataset.key, true); });
 
 /* ---------------- card ---------------- */
+function artBlock(a, note, alts) {
+  if (!a) return note ? `<dt>Article</dt><dd>${esc(note)}</dd>` : '';
+  const url = 'https://cuttingtools.ceratizit.com/in/en/products/' + encodeURIComponent(a.art) + '.html';
+  return `<dt>Article</dt><dd><a href="${url}" target="_blank" rel="noopener"><b>${esc(a.art)}</b></a> ${esc(a.desc || '')}<br>
+    <span class="note">Ø${a.dc}${a.apmx ? ' · ap max ' + a.apmx : ''}${a.lu ? ' · usable ' + a.lu : ''}${a.oal ? ' · OAL ' + a.oal : ''}${a.z ? ' · Z' + a.z : ''}${a.coolant ? ' · internal coolant' : ''}</span>
+    ${note ? `<br><span class="note">${esc(note)}</span>` : ''}${alts && alts.length ? `<br><span class="note">Also: ${alts.map(x => esc(x.art)).join(', ')}</span>` : ''}</dd>`;
+}
+function cutBlock(c) {
+  if (!c) return '';
+  return `<dt>Cutting data</dt><dd>Vc <b>${c.vc}</b> m/min${c.vc_range && c.vc_range[0] ? ` (${c.vc_range[0]}–${c.vc_range[1]})` : ''} · fz <b>${c.fz ?? '–'}</b> mm (ae ${Math.round(c.band * 100)} % band) · n ${c.n} rpm${c.vf ? ' · vf ' + c.vf + ' mm/min' : ''}<br><span class="note">${esc(c.source)}</span></dd>`;
+}
+function evBlock(e) {
+  if (!e || !e.n) return '';
+  return `<dt>Field evidence</dt><dd>${e.n} CERATIZIT record(s) in this subgroup: ${e.wins} win, ${e.critical} critical-learning, ${e.losses} loss${e.validated ? `<br>Validated for ${esc(e.regime)}: ${e.validated.map(esc).join(', ')}` : ''}${e.reports.length ? `<br><span class="note">Reports: ${e.reports.slice(0, 8).map(esc).join(', ')}</span>` : ''}</dd>`;
+}
+
 const chip = (k, l) => `<button data-key="${esc(k)}">${esc(l)}</button>`;
 function dimsTable(d) {
   return Object.entries(d).filter(([k, v]) => !['bbox','facing','faces'].includes(k) && v !== null && v !== false && !(Array.isArray(v) && !v.length))
@@ -143,7 +159,8 @@ function showCard(key) {
   } else if (ty === 't') {
     const t = TOOL[id];
     h = `<h2><span class="k">${esc(id)}</span>${esc(t.type)}${t.dia ? ' Ø' + esc(t.dia) : ''}</h2><div class="sub">${esc(t.family)}</div>
-      <dl><dt>Reach</dt><dd>${esc(t.reach)}</dd><dt>Why</dt><dd>${esc(t.reason)}</dd><dt>Alternative</dt><dd>${esc(t.alternative)}</dd>
+      <dl>${artBlock(t.article, t.note, t.alternatives)}${cutBlock(t.cutting)}${evBlock(t.evidence)}
+      <dt>Reach</dt><dd>${esc(t.reach)}</dd><dt>Why</dt><dd>${esc(t.reason)}</dd><dt>Alternative</dt><dd>${esc(t.alternative)}</dd>
       <dt>Confidence</dt><dd>${esc(t.confidence)}</dd><dt>Cuts</dt><dd class="chips">${t.features.map(f => chip('f:' + f, f + ' ' + (FEAT[f] ? FEAT[f].label : ''))).join('')}</dd></dl>`;
   } else if (ty === 'd') {
     const o = DYN[id], t = o.tool, st = o.strategy, g = o.geometry;
@@ -153,7 +170,7 @@ function showCard(key) {
       <tr><td>Axial</td><td>≤ 1×D per level</td><td>ap ${st.ap} mm × ${st.axial_levels} level(s) – full flute</td></tr>
       <tr><td>Radial</td><td>high engagement</td><td>ae ${st.ae} mm (${st.ae_pct} % of D; band ${st.ae_band_pct[0]}–${st.ae_band_pct[1]} %)</td></tr>
       <tr><td>Feed</td><td>catalogue fz</td><td>catalogue fz × <b>${st.chip_thinning_k}</b> (chip thinning)</td></tr></table>
-      <dl><dt>Entry</dt><dd>${esc(st.entry)}</dd><dt>Path</dt><dd>${esc(st.path)}</dd><dt>Chips</dt><dd>${esc(st.chips)}</dd>
+      <dl>${artBlock(t.article, t.article_note)}${cutBlock(t.cutting)}<dt>Entry</dt><dd>${esc(st.entry)}</dd><dt>Path</dt><dd>${esc(st.path)}</dd><dt>Chips</dt><dd>${esc(st.chips)}</dd>
       <dt>Alternative</dt><dd>${esc(t.alternative)}</dd><dt>Why</dt><dd>${o.why.map(w => `<div>• ${esc(w)}</div>`).join('')}</dd>
       <dt>Areas</dt><dd class="chips">${o.feature_ids.map(f => chip('f:' + f, f + ' ' + (FEAT[f] ? FEAT[f].label : ''))).join('')}</dd>
       <dt>Confidence</dt><dd>${esc(o.confidence)}</dd>
