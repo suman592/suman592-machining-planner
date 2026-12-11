@@ -249,3 +249,9 @@ def enrich(plan: dict, material) -> dict:
         if tags:
             t["confidence"] = (t.get("confidence") or "") + " · " + " · ".join(tags)
     return plan
+
+
+def chip_k_band(dia: float, band: float = 0.15) -> float:
+    """Chip-thinning factor already contained in a catalogue fz quoted for ae = band × D."""
+    from .dynamic import chip_thinning
+    return chip_thinning(dia, band * dia)

@@ -1,0 +1,35 @@
+# Generic machine classes. Replace with the customer's machine data (nameplate) when known.
+machines:
+  - id: vmc_bt40_3ax
+    name: "VMC 3-axis, BT40 (typical 850 class)"
+    taper: "BT40/CAT40"
+    axes: 3
+    travel: [850, 500, 510]
+    max_rpm: 10000
+    max_feed: 10000
+    max_rapid: 30000
+    tool_slots: 24
+    max_tool_length: 250
+    coolant: {flood: M8, mist: M7, air: M7, through: M8, "off": M9}
+  - id: vmc_hsk63_5ax
+    name: "5-axis trunnion, HSK63 (DMU 50 class)"
+    taper: "HSK63A"
+    axes: 5
+    travel: [650, 520, 475]
+    max_rpm: 18000
+    max_feed: 30000
+    max_rapid: 40000
+    tool_slots: 30
+    max_tool_length: 250
+    coolant: {flood: M8, mist: M7, air: M7, through: M8, "off": M9}
+  - id: hsc_bt30_3ax
+    name: "Compact high-speed 3-axis, BT30 (tapping centre class)"
+    taper: "BT30/CAT30"
+    axes: 3
+    travel: [500, 400, 300]
+    max_rpm: 16000
+    max_feed: 30000
+    max_rapid: 50000
+    tool_slots: 21
+    max_tool_length: 200
+    coolant: {flood: M8, mist: M7, air: M7, through: M8, "off": M9}

@@ -1,0 +1,324 @@
+"""Standard machining plan (CAM schema) and the deterministic strategist.
+
+The plan is the contract between the strategy layer (rules here, optionally refined by Claude)
+and the geometry engine (toolpaths + post). Cutting data comes only from the CERATIZIT catalogue
+(Application Guide) or from the user: an operation without it is kept in the plan but flagged
+`needs_data` and left out of the G-code until values are entered.
+"""
+from __future__ import annotations
+
+import math
+import pathlib
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field
+
+from . import catalog
+
+OpKind = Literal["spot", "drill", "peck_drill", "ream", "thread_mill", "helical_bore", "face", "pocket_rough",
+                 "pocket_trochoidal", "slot", "slot_trochoidal", "pocket_finish", "contour_finish", "corner_rest",
+                 "chamfer", "ball_finish", "engrave", "special", "external"]
+DRILLING = {"spot", "drill", "peck_drill", "ream"}
+REGIME_FAC = {"rough": (0.9, 1.1), "semi": (1.0, 1.0), "finish": (1.1, 0.7)}  # (Vc, fz) per Application Guide model
+SAFE_Z, RETRACT = 5.0, 2.0
+
+
+class MachineProfile(BaseModel):
+    id: str
+    name: str
+    taper: str
+    axes: int = 3
+    travel: list[float]
+    max_rpm: int
+    max_feed: int
+    max_rapid: int = 30000
+    tool_slots: int = 24
+    max_tool_length: float = 250
+    coolant: dict[str, str] = Field(default_factory=lambda: {"flood": "M8", "mist": "M7", "air": "M7",
+                                                             "through": "M8", "off": "M9"})
+    controller: str = "Fanuc"
+
+
+class ToolRef(BaseModel):
+    t: int
+    tool_id: str
+    type: str
+    dia: float
+    flutes: int | None = None
+    corner_r: float = 0.0
+    article: str | None = None
+    description: str | None = None
+    family: str = ""
+    stickout: float | None = None
+    flute_length: float | None = None
+
+
+class Params(BaseModel):
+    vc: float | None = None
+    n: int | None = None
+    fz: float | None = None
+    f_rev: float | None = None
+    vf: int | None = None
+    ap: float | None = None
+    ae: float | None = None
+    stock_xy: float = 0.0
+    stock_z: float = 0.0
+    ramp_deg: float | None = None
+    entry: str = ""
+    peck: float | None = None
+    depth: float | None = None
+    retract: float = RETRACT
+    clearance: float = SAFE_Z
+    coolant: Literal["flood", "mist", "air", "through", "off"] = "flood"
+    direction: Literal["climb", "conventional"] = "climb"
+    source: str = ""
+
+
+class Operation(BaseModel):
+    id: str
+    setup_id: str
+    kind: OpKind
+    strategy: str
+    feature_ids: list[str]
+    tool: ToolRef
+    params: Params
+    regime: Literal["rough", "semi", "finish"] = "semi"
+    needs_data: bool = False
+    notes: list[str] = Field(default_factory=list)
+    alternative_of: str | None = None
+
+
+class SetupPlan(BaseModel):
+    id: str
+    name: str
+    approach: list[float]
+    tilt_deg: float = 0.0
+    wcs: str = "G54"
+    operations: list[Operation] = Field(default_factory=list)
+
+
+class MachiningPlan(BaseModel):
+    version: str = "MP-1"
+    part: str
+    material: dict
+    machine: MachineProfile
+    setups: list[SetupPlan]
+    warnings: list[str] = Field(default_factory=list)
+    source: str = "deterministic"
+    notes: list[str] = Field(default_factory=list)
+
+
+# ---------------- machines ----------------
+MACHINES_FILE = pathlib.Path(__file__).parent / "data" / "machines.yaml"
+
+
+def machines() -> dict[str, MachineProfile]:
+    raw = yaml.safe_load(MACHINES_FILE.read_text(encoding="utf-8"))
+    return {m["id"]: MachineProfile(**m) for m in raw["machines"]}
+
+
+# ---------------- helpers ----------------
+ACTION_KIND = [("spot", "spot"), ("pre-drill", "drill"), ("flat start", "drill"), ("drill", "drill"), ("ream", "ream"),
+               ("thread", "thread_mill"), ("interpolate", "helical_bore"), ("rough", "pocket_rough"),
+               ("finish walls", "pocket_finish"), ("slot", "slot"), ("profile", "contour_finish"),
+               ("corner", "corner_rest"), ("3+2 finish", "contour_finish"), ("3d finish", "ball_finish"),
+               ("chamfer", "chamfer"), ("engrave", "engrave"), ("undercut", "special"), ("taper", "special"),
+               ("wire edm", "external")]
+REGIME = {"pocket_rough": "rough", "slot": "rough", "pocket_trochoidal": "rough", "slot_trochoidal": "rough",
+          "helical_bore": "semi", "pocket_finish": "finish", "contour_finish": "finish", "corner_rest": "finish",
+          "ball_finish": "finish", "chamfer": "finish", "face": "semi"}
+STRATEGY = {
+    "spot": "Spot drill 90°: centre and chamfer the hole edge", "drill": "Drill G81 (single feed to depth)",
+    "peck_drill": "Peck drill G83 (full retract, chip clearing)", "ream": "Ream G85 (feed in, feed out)",
+    "thread_mill": "Helical thread milling (climb, one pass)", "helical_bore": "Helical interpolation to size",
+    "pocket_rough": "Pocket roughing: offset clearing, helical entry, climb",
+    "pocket_trochoidal": "Dynamic / adaptive clearing: constant engagement, full flute depth",
+    "slot": "Slot milling: full width, axial levels", "slot_trochoidal": "Trochoidal slotting: small ae, full flute depth",
+    "pocket_finish": "Finish walls (one spring pass) then floor", "contour_finish": "2D contour finish, climb, arc lead-in",
+    "corner_rest": "Rest machining of corner radii", "chamfer": "Chamfer contour with 45° tool",
+    "ball_finish": "3D finishing: scallop / Z-level by slope", "engrave": "Engrave text (or laser mark)",
+    "special": "Special tool: program per tool drawing", "external": "Outside process (wire EDM)",
+    "face": "Face milling",
+}
+
+
+def _kind(action: str) -> OpKind:
+    a = action.lower()
+    for k, v in ACTION_KIND:
+        if k in a:
+            return v
+    return "special"
+
+
+def ramp_angle(tool: dict) -> tuple[float, str]:
+    gd, a = catalog.GD, tool.get("article") or {}
+    fam = catalog._first_match(tool.get("family") or "", catalog.MILL_FAMS)
+    d, z = tool.get("dia") or 0, a.get("z") or 4
+    lc = "long" if a.get("apmx") and d and a["apmx"] > 3 * d else "std"
+    if gd:
+        e = gd.get("ramp", {}).get(f"{fam}|{lc}") or gd.get("ramp", {}).get(f"{fam}|std")
+        if e:
+            if e.get("deg"):
+                return e["deg"], f"catalogue ramp ({fam})"
+            if e.get("perZ") and str(z) in e["perZ"]:
+                return e["perZ"][str(z)], f"catalogue ramp ({fam}, Z{z})"
+            if e.get("perD"):
+                k = min(e["perD"], key=lambda x: abs(float(x) - d))
+                return e["perD"][k], f"catalogue ramp ({fam}, Ø{k})"
+        rm = gd.get("rampModel")
+        if rm and d:
+            curve = rm["dcCurve"]
+            base = min(curve, key=lambda p: abs(p[0] - d))[1]
+            ang = base * rm["zFactor"].get(str(z), 1.0) * rm["lcFactor"].get(lc, 1.0)
+            return round(min(ang, rm["styleCap"]["standard"]), 1), "Application Guide ramp model"
+    return 2.0, "conservative default (no catalogue ramp data)"
+
+
+def _tool_ref(i: int, t: dict) -> ToolRef:
+    a = t.get("article") or {}
+    return ToolRef(t=i, tool_id=t["id"], type=t["type"], dia=float(t.get("dia") or 0), flutes=a.get("z"),
+                   article=a.get("art"), description=a.get("desc"), family=t.get("family") or "",
+                   flute_length=a.get("apmx") or a.get("lc"),
+                   stickout=round((a.get("apmx") or a.get("lu") or 0) + 3, 1) or None)
+
+
+def _cut(params: Params, t: dict, regime: str, machine: MachineProfile, warn: list, op_id: str) -> bool:
+    c = t.get("cutting")
+    if not c or not c.get("vc"):
+        return False
+    fv, ff = REGIME_FAC[regime]
+    d = t["dia"]
+    params.vc = round(c["vc"] * fv, 1)
+    params.fz = round(c["fz"] * ff, 4) if c.get("fz") else None
+    n = params.vc * 1000 / (math.pi * d)
+    if n > machine.max_rpm:
+        warn.append(f"{op_id}: n {n:.0f} rpm capped at the machine's {machine.max_rpm} rpm (Vc drops to "
+                    f"{machine.max_rpm * math.pi * d / 1000:.0f} m/min).")
+        n = machine.max_rpm
+        params.vc = round(n * math.pi * d / 1000, 1)
+    params.n = int(round(n))
+    z = (t.get("article") or {}).get("z")
+    if params.fz and z:
+        params.vf = int(round(min(params.fz * z * params.n, machine.max_feed)))
+    params.source = c.get("source", "") + f" · regime {regime} (Vc ×{fv}, fz ×{ff})"
+    return params.vf is not None
+
+
+# ---------------- strategist ----------------
+def build_plan(result: dict, machine_id: str = "vmc_bt40_3ax", prefer_dynamic: bool = True) -> MachiningPlan:
+    M = machines()
+    machine = M.get(machine_id) or next(iter(M.values()))
+    feats = {f["id"]: f for f in result["features"]}
+    tools = {t["id"]: t for t in result["plan"]["tools"]}
+    dyn_by_feat = {}
+    for o in result.get("dynamic", []):
+        for fid in o["feature_ids"]:
+            dyn_by_feat.setdefault(fid, o)
+    tnum = {tid: i + 1 for i, tid in enumerate(t for t in tools if t != "EDM")}
+    warn: list[str] = []
+    if result["material"].get("status") != "resolved":
+        warn.append("Material not identified: no cutting data until it is chosen.")
+    if len(tnum) > machine.tool_slots:
+        warn.append(f"{len(tnum)} tools for {machine.tool_slots} magazine slots: split the program or reload tools.")
+
+    setups = []
+    steps_by_feat: dict[str, list] = {}
+    for s in result["plan"]["steps"]:
+        steps_by_feat.setdefault(s["feature_id"], []).append(s)
+    n_op = 0
+    for k, st in enumerate(result["setups"]):
+        sp = SetupPlan(id=st["id"], name=st["name"], approach=st["approach"], tilt_deg=st["tilt_deg"], wcs=f"G{54 + k}"
+                       if k < 6 else "G54.1 P1")
+        if st["tilt_deg"] > 0.5 and machine.axes < 5:
+            warn.append(f"{st['id']}: tilted {st['tilt_deg']}° – needs a 5-axis machine or an angled fixture.")
+        done_dyn = set()
+        for fid in st["feature_ids"]:
+            f = feats.get(fid)
+            for step in steps_by_feat.get(fid, []):
+                kind = _kind(step["action"])
+                tl = tools.get(step["tool"]["id"], step["tool"])
+                dims = f["dims"] if f else {}
+                if kind == "drill" and dims.get("l_over_d", 0) > 3:
+                    kind = "peck_drill"
+                dyn = dyn_by_feat.get(fid) if kind in ("pocket_rough", "slot") else None
+                if dyn and prefer_dynamic:
+                    if dyn["id"] in done_dyn:
+                        continue
+                    done_dyn.add(dyn["id"])
+                n_op += 1
+                op_id = f"{st['id']}-{n_op:02d}"
+                regime = REGIME.get(kind, "semi")
+                if dyn and prefer_dynamic:
+                    op = _dynamic_op(op_id, st["id"], dyn, machine, warn, tnum)
+                else:
+                    op = _std_op(op_id, st["id"], kind, regime, fid, f, tl, step, machine, warn, tnum)
+                sp.operations.append(op)
+        setups.append(sp)
+    plan = MachiningPlan(part=result["file"], material=result["material"], machine=machine, setups=setups, warnings=warn)
+    missing = sum(1 for s in setups for o in s.operations if o.needs_data)
+    if missing:
+        plan.notes.append(f"{missing} operation(s) need cutting data (no catalogue values for this tool/material): "
+                          "enter Vc and fz / f in the CAM tab; they are left out of the G-code until then.")
+    return plan
+
+
+def _std_op(op_id, setup_id, kind, regime, fid, f, tl, step, machine, warn, tnum) -> Operation:
+    dims = (f or {}).get("dims", {})
+    ref = _tool_ref(tnum.get(tl["id"], 0), tl)
+    p = Params()
+    notes = [step.get("note")] if step.get("note") else []
+    d = ref.dia or 0
+    depth = dims.get("depth") or dims.get("length")
+    if kind in DRILLING:
+        p.depth = round(float(depth or 0), 3)
+        if kind == "spot":
+            p.depth = round(((dims.get("diameter") or d) + 0.2) / 2, 3)
+        if kind == "peck_drill":
+            p.peck = round(max(0.5, 1.0 * d), 2)
+        p.coolant = "through" if (tl.get("article") or {}).get("coolant") else "flood"
+        notes.append("Drill / reamer feed per rev and Vc: enter from the CERATIZIT drill catalogue.")
+    elif kind in ("pocket_rough", "slot"):
+        a = tl.get("article") or {}
+        p.ap = round(min(depth or d, a.get("apmx") or d, d if kind == "slot" else 1.0 * d), 2)
+        p.ae = round(d if kind == "slot" else 0.35 * d, 2)
+        p.stock_xy, p.stock_z = 0.2, 0.1
+        p.ramp_deg, src = ramp_angle(tl)
+        p.entry = f"helix Ø{round(1.5 * d, 1)} at {p.ramp_deg}° ({src})" if kind == "pocket_rough" else \
+            f"from the open end, else ramp {p.ramp_deg}° ({src})"
+        p.depth = round(float(depth or 0), 3)
+    elif kind in ("pocket_finish", "contour_finish", "corner_rest", "chamfer", "ball_finish"):
+        a = tl.get("article") or {}
+        p.ap = round(min(depth or d, a.get("apmx") or d), 2) if depth else None
+        p.ae = 0.2 if kind != "ball_finish" else round(0.1 * d, 3)
+        p.entry = "arc lead-in / lead-out, tangent"
+        p.depth = round(float(depth or 0), 3) if depth else None
+    elif kind == "helical_bore":
+        p.ramp_deg, src = ramp_angle(tl)
+        p.entry = f"helical, {p.ramp_deg}° ({src})"
+        p.depth = dims.get("counterbore_depth") or depth
+    has = _cut(p, tl, regime, machine, warn, op_id) if kind not in DRILLING else False
+    needs = kind not in ("external", "special", "engrave") and not has
+    if kind in ("special", "external"):
+        notes.append("Not generated as a toolpath: " + ("outside process" if kind == "external" else "special tool"))
+    return Operation(id=op_id, setup_id=setup_id, kind=kind, strategy=STRATEGY[kind], feature_ids=[fid], tool=ref,
+                     params=p, regime=regime, needs_data=needs, notes=notes)
+
+
+def _dynamic_op(op_id, setup_id, dyn, machine, warn, tnum) -> Operation:
+    t, st = dyn["tool"], dyn["strategy"]
+    tl = {"id": f"DYN-{dyn['id']}", "type": t["type"], "dia": t["dia"], "family": t["family"],
+          "article": t.get("article"), "cutting": t.get("cutting")}
+    ref = _tool_ref(100 + int(dyn["id"][2:]), tl)
+    kind = "slot_trochoidal" if dyn["area"] == "Slot" else "pocket_trochoidal"
+    p = Params(ap=st["ap"], ae=st["ae"], stock_xy=0.2, stock_z=0.1, entry=st["entry"], depth=dyn["geometry"]["depth"],
+               coolant="air")
+    has = _cut(p, tl, "rough", machine, warn, op_id)
+    if has and p.fz:  # chip thinning: keep the catalogue max chip thickness at the small ae
+        p.fz = round(p.fz * st["chip_thinning_k"] / (catalog.chip_k_band(t["dia"]) or 1), 4)
+        p.vf = int(round(min(p.fz * (ref.flutes or 4) * p.n, machine.max_feed)))
+    return Operation(id=op_id, setup_id=setup_id, kind=kind, strategy=STRATEGY[kind], feature_ids=dyn["feature_ids"],
+                     tool=ref, params=p, regime="rough", needs_data=not has, alternative_of=dyn["id"],
+                     notes=[f"Dynamic option {dyn['id']} ({dyn['area']}) in place of conventional roughing",
+                            f"Axial levels: {st['axial_levels']} × ap {st['ap']} mm; ae {st['ae']} mm "
+                            f"({st['ae_pct']} % of D)"])
