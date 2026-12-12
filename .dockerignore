@@ -5,7 +5,8 @@
 .pytest_cache
 .ruff_cache
 tests
-docs
+docs/*
+!docs/licenses
 *.step
 *.stp
 *.iges
