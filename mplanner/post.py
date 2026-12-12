@@ -43,7 +43,10 @@ def program(plan, setup, paths, bbox, number=1000) -> str:
          f"(SETUP {setup.id}: {setup.name.upper()} - WCS {setup.wcs} AT PART LOWER-LEFT, Z0 = PART TOP)",
          f"(MATERIAL: {str(plan.material.get('designation') or '-').upper()[:50]} {plan.material.get('subgroup') or ''})",
          "G21 G17 G40 G49 G80 G90"]
-    tilted = setup.tilt_deg > 0.5 or abs(abs(setup.approach[2]) - 1) > 1e-6
+    tilted = setup.tilt_deg > 0.5
+    if abs(setup.approach[2] - 1) > 1e-6 and not tilted:
+        L.append(f"(FIXTURE: {setup.name.upper()} FACING THE SPINDLE - TOOL AXIS "
+                 f"{tuple(round(v, 3) for v in setup.approach)} IN PART COORDINATES)")
     if tilted and m.axes >= 5:
         a, b, c = euler_zxz(frame.R)
         L += ["(TILTED WORK PLANE - CHECK KINEMATICS)", f"G68.2 X0. Y0. Z0. I{_f(a)} J{_f(b)} K{_f(c)}", "G53.1"]

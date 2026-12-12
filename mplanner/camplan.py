@@ -250,7 +250,7 @@ def build_plan(result: dict, machine_id: str = "vmc_bt40_3ax", prefer_dynamic: b
                 op_id = f"{st['id']}-{n_op:02d}"
                 regime = REGIME.get(kind, "semi")
                 if dyn and prefer_dynamic:
-                    op = _dynamic_op(op_id, st["id"], dyn, machine, warn, tnum)
+                    op = _dynamic_op(op_id, st["id"], dyn, machine, warn, tnum, len(tnum) + int(dyn["id"][2:]))
                 else:
                     op = _std_op(op_id, st["id"], kind, regime, fid, f, tl, step, machine, warn, tnum)
                 sp.operations.append(op)
@@ -308,11 +308,11 @@ def _std_op(op_id, setup_id, kind, regime, fid, f, tl, step, machine, warn, tnum
                      params=p, regime=regime, needs_data=needs, notes=notes)
 
 
-def _dynamic_op(op_id, setup_id, dyn, machine, warn, tnum) -> Operation:
+def _dynamic_op(op_id, setup_id, dyn, machine, warn, tnum, tno) -> Operation:
     t, st = dyn["tool"], dyn["strategy"]
     tl = {"id": f"DYN-{dyn['id']}", "type": t["type"], "dia": t["dia"], "family": t["family"],
           "article": t.get("article"), "cutting": t.get("cutting")}
-    ref = _tool_ref(100 + int(dyn["id"][2:]), tl)
+    ref = _tool_ref(tno, tl)
     kind = "slot_trochoidal" if dyn["area"] == "Slot" else "pocket_trochoidal"
     p = Params(ap=st["ap"], ae=st["ae"], stock_xy=0.2, stock_z=0.1, entry=st["entry"], depth=dyn["geometry"]["depth"],
                coolant="air")

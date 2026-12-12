@@ -1,6 +1,6 @@
 [project]
 name = "mplanner"
-version = "0.3.0"
+version = "0.4.0"
 requires-python = ">=3.11"
 dependencies = ["cadquery-ocp>=7.8", "fastapi", "uvicorn[standard]", "python-multipart", "openpyxl", "pypdf", "pyyaml", "mcp>=2.3", "huggingface_hub>=0.30", "json5", "pyclipper", "anthropic>=0.40",
     "numpy"]

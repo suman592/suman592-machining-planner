@@ -91,3 +91,49 @@ def test_dynamic_tab_and_downloads(server, part_deep_slot):
         page.screenshot(path="/tmp/dyn.png")
         assert not errors, errors
         browser.close()
+
+
+def test_cam_tab_generate_view_and_download(server, part_deep_slot, monkeypatch):
+    import httpx
+
+    from ctfixtures import DRILL_HTML, ENDMILL_HTML, GUIDE_HTML
+    from mplanner import ctdata
+    monkeypatch.setattr(ctdata, "fetch_toolfinder", lambda *a, **k: ctdata.parse_toolfinder(DRILL_HTML, ENDMILL_HTML))
+    assert httpx.post(server + "/api/admin/data/toolfinder", timeout=30).status_code == 200
+    assert httpx.post(server + "/api/admin/data/guide", files={"file": ("g.html", GUIDE_HTML.encode())}, timeout=30).status_code == 200
+    with pw.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"chromium unavailable: {e}")
+        page = browser.new_page(viewport={"width": 1360, "height": 820}, accept_downloads=True)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(server)
+        page.wait_for_function("document.querySelectorAll('#fMat option').length > 5")
+        page.set_input_files("#fModel", str(part_deep_slot))
+        page.select_option("#fMat", "P.1.2")
+        page.click("#form button[type=submit]")
+        page.wait_for_selector("#app.on", timeout=60000)
+        page.click(".tabs button[data-tab=cam]")
+        page.wait_for_selector("#camGo")
+        page.click("#camGo")
+        page.wait_for_selector(".camsum", timeout=60000)
+        assert "operations programmed" in page.inner_text(".camsum")
+        page.locator("#list .item").first.click()
+        page.wait_for_selector("#opform")
+        page.wait_for_function("window.__camLines !== undefined || true")
+        assert page.evaluate("document.querySelector('#card').innerText").count("Vc") >= 1
+        if page.is_visible("#simBtn"):
+            page.click("#simBtn")
+            page.wait_for_timeout(800)
+        page.screenshot(path="/tmp/cam_ui.png")
+        with page.expect_download(timeout=30000) as d:
+            page.click("#camZip")
+        assert d.value.suggested_filename.endswith(".zip")
+        page.click("[data-prog]")
+        page.wait_for_selector("pre.nc")
+        assert "M30" in page.inner_text("pre.nc")
+        page.screenshot(path="/tmp/cam_prog.png")
+        assert not errors, errors
+        browser.close()
