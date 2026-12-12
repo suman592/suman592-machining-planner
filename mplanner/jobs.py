@@ -25,6 +25,7 @@ class Job:
     analysis: Analysis | None = None
     created: float = field(default_factory=time.time)
     corrections: list = field(default_factory=list)
+    cam: object = None  # camrun.CamRun (memory only)
 
     def public(self, with_result=True):
         d = {"id": self.id, "file": self.filename, "status": self.status, "stage": self.stage, "pct": self.pct,

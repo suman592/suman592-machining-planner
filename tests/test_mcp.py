@@ -32,7 +32,7 @@ def test_mcp_analyze_then_explain(monkeypatch, part_thru_hole):
                                      "clientInfo": {"name": "t", "version": "1"}})
         assert init.status_code == 200, init.text
         names = {t["name"] for t in rpc(c, "tools/list", {}, i=2).json()["result"]["tools"]}
-        assert {"analyze_part", "get_features", "get_operation_plan", "get_tool_plan", "get_dynamic_milling", "explain_recommendation",
+        assert {"analyze_part", "get_features", "get_operation_plan", "get_tool_plan", "get_dynamic_milling", "generate_cam", "get_cam_program", "explain_recommendation",
                 "add_correction", "export_links"} <= names
         b64 = base64.b64encode(part_thru_hole.read_bytes()).decode()
         r = rpc(c, "tools/call", {"name": "analyze_part", "arguments": {"model_base64": b64, "filename": "t.step",

@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from . import ctdata
 from . import licensing as lic
+from .camrun import CamRun
 from .excel import build_workbook
 from .jobs import JobStore
 from .materials import from_subgroup, library
@@ -48,6 +49,26 @@ class NewLicence(BaseModel):
 
 class Days(BaseModel):
     days: int = 365
+
+
+class CamRequest(BaseModel):
+    machine: str = "vmc_bt40_3ax"
+    dynamic: bool = True
+    ai: bool = False
+    note: str = ""
+
+
+class OpEdit(BaseModel):
+    vc: float | None = None
+    fz: float | None = None
+    f_rev: float | None = None
+    ap: float | None = None
+    ae: float | None = None
+    stock_xy: float | None = None
+    stock_z: float | None = None
+    ramp_deg: float | None = None
+    peck: float | None = None
+    coolant: str | None = None
 
 
 class Correction(BaseModel):
@@ -378,7 +399,8 @@ def create_app(store: JobStore | None = None) -> FastAPI:
     def excel(job_id: str, request: Request):
         j = done_or_409(job_id)
         name = pathlib.Path(j.filename).stem + " Machining Plan.xlsx"
-        return Response(build_workbook(j.analysis.result, licensed_to=stamp(request)),
+        cam = j.cam.summary() if j.cam is not None and j.cam.status == "done" else None
+        return Response(build_workbook(j.analysis.result, licensed_to=stamp(request), cam=cam),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers=attachment(name))
 
@@ -388,6 +410,72 @@ def create_app(store: JobStore | None = None) -> FastAPI:
         name = pathlib.Path(j.filename).stem + " 3D Planner.html"
         return HTMLResponse(build_offline(j.analysis.result, j.analysis.mesh, licensed_to=stamp(request)),
                             headers=attachment(name))
+
+    # ---------- CAM ----------
+    from .camplan import machines as _machines
+
+    @app.get("/api/machines")
+    def machine_list():
+        from . import aistrategy
+        return {"machines": [m.model_dump() for m in _machines().values()], "ai_available": aistrategy.available()}
+
+    @app.post("/api/jobs/{job_id}/cam")
+    async def cam_start(job_id: str, body: CamRequest, request: Request):
+        j = done_or_409(job_id)
+        if j.analysis.shape is None:
+            raise HTTPException(409, "This analysis came from the cache without its model: upload the file again.")
+        if body.machine not in _machines():
+            raise HTTPException(400, "Unknown machine profile.")
+        if j.cam is not None and j.cam.status == "running":
+            return j.cam.summary()
+        j.cam = CamRun(body.machine, body.dynamic, body.ai, body.note[:1000])
+        u = request.state.user
+        if reg and u and not u["admin"]:
+            reg.log(u["id"], "cam", j.filename, f"{body.machine}{' +AI' if body.ai else ''}")
+        asyncio.get_running_loop().run_in_executor(None, j.cam.run, j.analysis)
+        return j.cam.summary()
+
+    @app.get("/api/jobs/{job_id}/cam")
+    def cam_get(job_id: str):
+        j = done_or_409(job_id)
+        if j.cam is None:
+            raise HTTPException(404, "No CAM program generated yet.")
+        return j.cam.summary()
+
+    @app.get("/api/jobs/{job_id}/cam/paths")
+    def cam_paths(job_id: str):
+        j = done_or_409(job_id)
+        if j.cam is None or j.cam.status != "done":
+            raise HTTPException(409, "The CAM run has not finished.")
+        return j.cam.view(j.analysis)
+
+    @app.post("/api/jobs/{job_id}/cam/ops/{op_id}")
+    def cam_edit(job_id: str, op_id: str, body: OpEdit):
+        j = done_or_409(job_id)
+        if j.cam is None or j.cam.status != "done":
+            raise HTTPException(409, "The CAM run has not finished.")
+        try:
+            j.cam.edit_op(j.analysis, op_id, body.model_dump(exclude_none=True))
+        except KeyError:
+            raise HTTPException(404, "Unknown operation.")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return j.cam.summary()
+
+    @app.get("/api/jobs/{job_id}/cam/program/{setup_id}")
+    def cam_program(job_id: str, setup_id: str):
+        j = done_or_409(job_id)
+        if j.cam is None or setup_id not in j.cam.programs:
+            raise HTTPException(404, "Unknown program.")
+        return Response(j.cam.programs[setup_id], media_type="text/plain")
+
+    @app.get("/api/jobs/{job_id}/cam/gcode.zip")
+    def cam_zip(job_id: str):
+        j = done_or_409(job_id)
+        if j.cam is None or j.cam.status != "done":
+            raise HTTPException(409, "The CAM run has not finished.")
+        stem = pathlib.Path(j.filename).stem
+        return Response(j.cam.gcode_zip(stem), media_type="application/zip", headers=attachment(stem + " NC programs.zip"))
 
     @app.post("/api/jobs/{job_id}/material")
     def material(job_id: str, choice: MaterialChoice):

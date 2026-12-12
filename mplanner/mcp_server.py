@@ -74,6 +74,24 @@ def build_mcp(store: JobStore):
         return _job(job_id).analysis.result.get("dynamic", [])
 
     @mcp.tool()
+    def generate_cam(job_id: str, machine: str = "vmc_bt40_3ax", dynamic: bool = True, ai: bool = False) -> dict:
+        """Build the machining plan, toolpaths, NC programs and verifier reports for an analysed part (runs to completion)."""
+        from .camrun import CamRun
+        j = _job(job_id)
+        j.cam = CamRun(machine, dynamic, ai)
+        j.cam.run(j.analysis)
+        s = j.cam.summary()
+        return {k: s.get(k) for k in ("status", "error", "totals", "warnings", "notes", "setups", "ai", "review")}
+
+    @mcp.tool()
+    def get_cam_program(job_id: str, setup_id: str) -> str:
+        """NC program (G-code) of one setup from the last generate_cam run."""
+        j = _job(job_id)
+        if j.cam is None or setup_id not in j.cam.programs:
+            raise ValueError("Run generate_cam first, or check the setup id.")
+        return j.cam.programs[setup_id]
+
+    @mcp.tool()
     def explain_recommendation(job_id: str, item_id: str) -> dict:
         """Why a feature (e.g. H3) got its tools, or why a tool (e.g. T05) was chosen."""
         r = _job(job_id).analysis.result

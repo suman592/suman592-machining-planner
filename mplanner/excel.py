@@ -58,7 +58,7 @@ def _dims(f):
     return "; ".join(parts)
 
 
-def build_workbook(result: dict, licensed_to: str | None = None) -> bytes:
+def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | None = None) -> bytes:
     wb = Workbook()
     mat, plan = result["material"], result["plan"]
     feats = {f["id"]: f for f in result["features"]}
@@ -238,6 +238,30 @@ def build_workbook(result: dict, licensed_to: str | None = None) -> bytes:
     dy.cell(rr + 5, 1, "k = D / (2·√(ae·(D−ae))) for ae < D/2. Cutter ≤ 70 % of the width; full flute length in one cut; "
                        "climb milling; CAM dynamic / adaptive path with constant engagement. Flutes shown only where "
                        "CERATIZIT states them (CCR-UNI 6, CCR-AL 4).").font = Font(name=ARIAL, size=10)
+    if cam and cam.get("status") == "done":
+        cs = wb.create_sheet("CAM Operations")
+        _title(cs, f"CAM operations – {cam['machine']['name']}",
+               f"Strategy: {cam['source']} · {cam['totals']['programmed']} of {cam['totals']['ops']} operations programmed · "
+               f"≈ {cam['totals']['time_min']} min · verify in CAM simulation before machining")
+        crows = []
+        for o in cam["ops"]:
+            p, t = o["params"], o["tool"]
+            crows.append((o["setup_id"], o["id"], o["kind"], o["strategy"], ", ".join(o["feature_ids"][:6]), f"T{t['t']}",
+                          t.get("article"), t["dia"], p.get("vc"), p.get("n"), p.get("fz"), p.get("f_rev"), p.get("vf"),
+                          p.get("ap"), p.get("ae"), p.get("stock_xy"), p.get("entry"), p.get("coolant"),
+                          "needs cutting data" if o["needs_data"] else ("programmed" if o["has_path"] else "not programmed"),
+                          o.get("time_min"), "; ".join((o.get("notes") or []) + (o.get("warnings") or []))[:300]))
+        _table(cs, 4, ["Setup", "Op", "Kind", "Strategy", "Features", "Tool", "Article", "Ø", "Vc", "n", "fz", "f/rev",
+                       "vf", "ap", "ae", "Stock XY", "Entry", "Coolant", "Status", "Cut time (min)", "Notes"], crows,
+               [7, 10, 16, 34, 16, 6, 13, 6, 7, 8, 7, 7, 8, 7, 7, 8, 30, 8, 18, 9, 60])
+        rr = 6 + len(crows)
+        cs.cell(rr, 1, "Program checks").font = Font(name=ARIAL, bold=True, size=11, color=RED)
+        _table(cs, rr + 1, ["Setup", "WCS", "Result", "Errors", "Warnings", "Time (min)", "Tool changes"],
+               [(s["id"], s["wcs"], "OK" if s["report"]["ok"] else "ERRORS", s["report"]["errors"], s["report"]["warnings"],
+                 s["report"]["stats"]["time_min"], s["report"]["stats"]["tool_changes"]) for s in cam["setups"]],
+               [7, 10, 16, 34, 16, 6, 13])
+        cs.freeze_panes = "C5"
+
     for ws in wb.worksheets:
         ws.sheet_view.showGridLines = False
     buf = io.BytesIO()
