@@ -35,6 +35,9 @@ class MachineProfile(BaseModel):
     max_rapid: int = 30000
     tool_slots: int = 24
     max_tool_length: float = 250
+    accel: float = 2500.0            # mm/s² path acceleration (≈0.25 g) – replace with the machine's value
+    junction_dev: float = 0.02       # mm, corner rounding the controller allows (look-ahead)
+    tool_change_s: float = 6.0       # chip-to-chip time
     coolant: dict[str, str] = Field(default_factory=lambda: {"flood": "M8", "mist": "M7", "air": "M7",
                                                              "through": "M8", "off": "M9"})
     controller: str = "Fanuc"

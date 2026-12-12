@@ -1,7 +1,8 @@
-# Assemble build\app: embedded Python 3.12 + dependencies + app source + poppler.
-# Run from the repo root on Windows with a regular Python 3.12 on PATH (same minor version).
+# Assemble build\app: embedded Python 3.11 + dependencies + app source + poppler.
+# Run from the repo root on Windows with a regular Python 3.11 on PATH (same minor version).
+# 3.11: OpenCAMLib (3D finishing) ships wheels up to 3.11; 3.11.9 is the last 3.11 with an embeddable build.
 $ErrorActionPreference = "Stop"
-$PyVer = "3.12.10"
+$PyVer = "3.11.9"
 $root = (Get-Location).Path
 $app = Join-Path $root "build\app"
 Remove-Item -Recurse -Force build -ErrorAction SilentlyContinue
@@ -23,6 +24,7 @@ Remove-Item -Recurse -Force "$app\python\Lib\site-packages\bin" -ErrorAction Sil
 # 3. App source (kept outside site-packages so web\ sits next to mplanner\)
 Copy-Item -Recurse mplanner "$app\src\mplanner"
 Copy-Item -Recurse web "$app\src\web"
+Copy-Item -Recurse docs\licenses "$app\licenses"
 Get-ChildItem -Recurse -Directory -Filter __pycache__ "$app\src" | Remove-Item -Recurse -Force
 
 # 4. Poppler (pdftotext) for reading drawings

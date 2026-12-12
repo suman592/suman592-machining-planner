@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.11-slim
 
 # poppler-utils: pdftotext for drawings; GL/X libs: needed by OpenCascade (cadquery-ocp / vtk) even headless
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -14,6 +14,7 @@ COPY mplanner ./mplanner
 RUN pip install --no-cache-dir -e . && chown -R app /app
 
 COPY web ./web
+COPY docs/licenses ./licenses
 
 ENV MPLANNER_DATA=/tmp/mplanner PYTHONUNBUFFERED=1
 USER app

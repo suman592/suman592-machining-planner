@@ -1,0 +1,333 @@
+"""Stock-removal simulation on a height map (2.5D / 3-axis), one map per setup in the setup frame.
+
+The stock is the part's bounding block (top at Z0 in the setup frame). Every move of the setup's programs
+lowers the map under the tool shape (flat, bull-nose, ball, drill point). Compared with the part's own
+height map (its top-visible surface from the tool side) this gives:
+
+* removed volume per operation and per setup,
+* rest stock (what is left above the part),
+* gouges (cut below the part surface), attributed to the operation that cut the cell last,
+* rapids that run into material,
+* radial engagement ae/D for every cut step (used for the chip-load map).
+
+Limits, stated in every report: each setup starts from the full block (material removed by earlier setups from
+other sides is not carried over, so results are on the safe side), and undercuts are not modelled.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .camplan import DRILLING
+from .geometry import MESH_DEFLECTION, triangulation
+
+GOUGE_TOL = MESH_DEFLECTION + 0.02      # mm – below this a "gouge" is tessellation noise
+RAPID_TOL = 0.1                         # mm of material in the way before a rapid is flagged
+MAX_CELLS = 360_000
+EDGE_BREAK = {"spot", "chamfer"}
+
+
+# ---------------- grid and tool ----------------
+@dataclass
+class Grid:
+    x0: float
+    y0: float
+    cell: float
+    nx: int
+    ny: int
+    z_bottom: float
+
+    def index(self, x, y):
+        return int((x - self.x0) // self.cell), int((y - self.y0) // self.cell)
+
+    def centres(self, i0, i1, j0, j1):
+        xs = self.x0 + (np.arange(i0, i1) + 0.5) * self.cell
+        ys = self.y0 + (np.arange(j0, j1) + 0.5) * self.cell
+        return np.meshgrid(xs, ys)
+
+    def meta(self) -> dict:
+        return {"x0": self.x0, "y0": self.y0, "cell": self.cell, "nx": self.nx, "ny": self.ny, "z_bottom": self.z_bottom}
+
+
+@dataclass
+class ToolShape:
+    R: float
+    corner_r: float = 0.0
+    kind: str = "endmill"           # endmill | ball | drill
+    tip_deg: float = 140.0
+
+    @classmethod
+    def of(cls, dia, corner_r=0.0, kind="endmill", tip_deg=140.0):
+        R = max(float(dia or 0) / 2, 0.05)
+        cr = R if kind == "ball" else min(float(corner_r or 0), R)
+        return cls(R, cr, kind, tip_deg)
+
+    @classmethod
+    def from_ref(cls, ref):
+        t = (ref.type or "").lower() + " " + (ref.description or "").lower()
+        if "spot" in t or "centre drill" in t or "center drill" in t:
+            return cls.of(ref.dia, 0, "drill", 90.0)
+        if "drill" in t and "mill" not in t:
+            return cls.of(ref.dia, 0, "drill", 140.0)
+        if "ball" in t:
+            return cls.of(ref.dia, ref.dia / 2, "ball")
+        return cls.of(ref.dia, ref.corner_r or 0.0, "endmill")
+
+    def dz(self, r):
+        """Height of the cutting edge above the tool tip at radius r (r ≤ R)."""
+        r = np.asarray(r, float)
+        if self.kind == "drill":
+            return r / math.tan(math.radians(self.tip_deg / 2))
+        c = self.corner_r
+        if c <= 0:
+            return np.zeros_like(r)
+        a = self.R - c
+        out = np.zeros_like(r)
+        m = r > a
+        out[m] = c - np.sqrt(np.clip(c * c - (r[m] - a) ** 2, 0, None))
+        return out
+
+
+# ---------------- part height map ----------------
+def stock_grid(an, frame, cell=None) -> Grid:
+    b = an.result["bbox"]
+    corners = np.array([[x, y, z] for x in (b[0], b[3]) for y in (b[1], b[4]) for z in (b[2], b[5])])
+    loc = frame.local(corners)
+    lo, hi = loc.min(0), loc.max(0)
+    sx, sy = hi[0] - lo[0], hi[1] - lo[1]
+    if cell is None:
+        cell = max(0.2, min(1.0, math.sqrt(sx * sy / MAX_CELLS)))
+    nx, ny = max(2, int(math.ceil(sx / cell))), max(2, int(math.ceil(sy / cell)))
+    return Grid(float(lo[0]), float(lo[1]), float(cell), nx, ny, float(lo[2]))
+
+
+def part_heightfield(an, frame, cell=None):
+    """(grid, H): top-visible part surface in the setup frame; cells with no part surface = stock bottom."""
+    g = stock_grid(an, frame, cell)
+    H = np.full((g.ny, g.nx), -np.inf)
+    for f in an.faces:
+        pts, tris = triangulation(f.face)
+        if pts is None or not len(tris):
+            continue
+        P = frame.local(pts)
+        A, B, C = P[tris[:, 0]], P[tris[:, 1]], P[tris[:, 2]]
+        n_z = (B[:, 0] - A[:, 0]) * (C[:, 1] - A[:, 1]) - (B[:, 1] - A[:, 1]) * (C[:, 0] - A[:, 0])
+        keep = np.abs(n_z) > 1e-9                      # vertical walls add nothing to a height map
+        A, B, C, n_z = A[keep], B[keep], C[keep], n_z[keep]
+        lo = np.minimum(np.minimum(A, B), C)
+        hi = np.maximum(np.maximum(A, B), C)
+        i0 = np.clip(np.floor((lo[:, 0] - g.x0) / g.cell - 0.5).astype(int) + 1, 0, g.nx)
+        i1 = np.clip(np.floor((hi[:, 0] - g.x0) / g.cell - 0.5).astype(int) + 1, 0, g.nx)
+        j0 = np.clip(np.floor((lo[:, 1] - g.y0) / g.cell - 0.5).astype(int) + 1, 0, g.ny)
+        j1 = np.clip(np.floor((hi[:, 1] - g.y0) / g.cell - 0.5).astype(int) + 1, 0, g.ny)
+        # a triangle with no cell centre inside its box covers no centre; the surface around it is
+        # sampled by its neighbours, so it adds nothing
+        small = (i1 <= i0) | (j1 <= j0)
+        for k in np.nonzero(~small)[0]:
+            X, Y = g.centres(i0[k], i1[k], j0[k], j1[k])
+            a, b, c = A[k], B[k], C[k]
+            w1 = ((b[0] - X) * (c[1] - Y) - (b[1] - Y) * (c[0] - X)) / n_z[k]
+            w2 = ((c[0] - X) * (a[1] - Y) - (c[1] - Y) * (a[0] - X)) / n_z[k]
+            w3 = 1 - w1 - w2
+            m = (w1 >= -1e-9) & (w2 >= -1e-9) & (w3 >= -1e-9)
+            if m.any():
+                z = w1 * a[2] + w2 * b[2] + w3 * c[2]
+                sub = H[j0[k]:j1[k], i0[k]:i1[k]]
+                sub[m] = np.maximum(sub[m], z[m])
+    H[~np.isfinite(H)] = g.z_bottom
+    return g, np.maximum(H, g.z_bottom)
+
+
+# ---------------- stock ----------------
+@dataclass
+class Stock:
+    grid: Grid
+    part: np.ndarray
+    h: np.ndarray = None
+    owner: np.ndarray = None
+    ops: list = field(default_factory=list)
+    removed: dict = field(default_factory=dict)
+    rapid_hits: list = field(default_factory=list)
+    last_pts: np.ndarray = None
+
+    def __post_init__(self):
+        if self.h is None:
+            self.h = np.zeros((self.grid.ny, self.grid.nx))
+        if self.owner is None:
+            self.owner = np.full((self.grid.ny, self.grid.nx), -1, np.int16)
+
+    def _op_index(self, op_id):
+        if op_id not in self.ops:
+            self.ops.append(op_id)
+            self.removed[op_id] = 0.0
+        return self.ops.index(op_id)
+
+    def _stamp(self, p0, p1, tool: ToolShape, oi: int):
+        """Lower the map along one straight move. Returns (cells newly cut with material, max penetration)."""
+        g = self.grid
+        R = tool.R
+        xa, xb = min(p0[0], p1[0]) - R, max(p0[0], p1[0]) + R
+        ya, yb = min(p0[1], p1[1]) - R, max(p0[1], p1[1]) + R
+        i0, i1 = max(0, int((xa - g.x0) / g.cell)), min(g.nx, int((xb - g.x0) / g.cell) + 1)
+        j0, j1 = max(0, int((ya - g.y0) / g.cell)), min(g.ny, int((yb - g.y0) / g.cell) + 1)
+        if i1 <= i0 or j1 <= j0:
+            return 0, 0.0
+        X, Y = g.centres(i0, i1, j0, j1)
+        dx, dy, dzs = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        L2 = dx * dx + dy * dy
+        if L2 < 1e-12:
+            t = np.zeros_like(X)
+        else:
+            t = np.clip(((X - p0[0]) * dx + (Y - p0[1]) * dy) / L2, 0, 1)
+        cx, cy = p0[0] + t * dx, p0[1] + t * dy
+        r = np.hypot(X - cx, Y - cy)
+        m = r <= R
+        if not m.any():
+            return 0, 0.0
+        z = p0[2] + t * dzs
+        if abs(dzs) > 1e-9 and L2 > 1e-12 and tool.kind != "drill" and tool.corner_r <= 0:
+            # moving down along the move: the lowest point the cell sees is where the tool leaves it
+            half = np.sqrt(np.clip(R * R - ((X - p0[0]) * dy - (Y - p0[1]) * dx) ** 2 / L2, 0, None)) / math.sqrt(L2)
+            z = np.minimum(p0[2] + np.clip(t + half, 0, 1) * dzs, p0[2] + np.clip(t - half, 0, 1) * dzs)
+        elif L2 <= 1e-12:
+            z = np.full_like(X, min(p0[2], p1[2]))
+        zc = z + tool.dz(np.minimum(r, R))
+        sub = self.h[j0:j1, i0:i1]
+        own = self.owner[j0:j1, i0:i1]
+        zc = np.maximum(zc, g.z_bottom)
+        cut = m & (sub > zc + 1e-6)
+        if not cut.any():
+            return 0, 0.0
+        pen = float((sub[cut] - zc[cut]).max())
+        newly = int(np.count_nonzero(cut & (sub > zc + 0.01)))
+        self.removed[self.ops[oi]] += float((sub[cut] - zc[cut]).sum()) * g.cell * g.cell / 1000.0
+        sub[cut] = zc[cut]
+        own[cut] = oi
+        return newly, pen
+
+    def cut(self, pts, tool: ToolShape, op_id: str, rapid=False):
+        """Run a polyline; returns ae/D per step (≈1 = full slot, 0 = air). Rapids are checked for material."""
+        oi = self._op_index(op_id)
+        P = np.asarray(pts, float)
+        if len(P) < 2:
+            self.last_pts = P
+            return np.zeros(0)
+        if rapid:
+            for a, b in zip(P[:-1], P[1:]):
+                _, pen = self._stamp(a, b, tool, oi)
+                if pen > RAPID_TOL and len(self.rapid_hits) < 50:
+                    self.rapid_hits.append({"op": op_id, "from": np.round(a, 2).tolist(), "to": np.round(b, 2).tolist(),
+                                            "depth": round(pen, 2)})
+            self.last_pts = P
+            return np.zeros(len(P) - 1)
+        step = max(self.grid.cell * 2, min(tool.R / 2, 2.0))
+        res, eng = [P[0]], []
+        for a, b in zip(P[:-1], P[1:]):
+            L = float(np.hypot(*(b[:2] - a[:2])))
+            n = max(1, int(math.ceil(L / step)))
+            # shaped tools on sloped moves: short sub-steps so the closest-point profile is exact enough
+            sub = 1 if tool.corner_r <= 0 else max(1, int(math.ceil(abs(b[2] - a[2]) / n / 0.005)))
+            for k in range(1, n + 1):
+                q = a + (b - a) * (k / n)
+                newly = 0
+                for m in range(1, sub + 1):
+                    qa = res[-1] + (q - res[-1]) * ((m - 1) / sub)
+                    qb = res[-1] + (q - res[-1]) * (m / sub)
+                    nn, _ = self._stamp(qa, qb, tool, oi)
+                    newly += nn
+                seg = L / n
+                eng.append(newly * self.grid.cell ** 2 / (2 * tool.R * seg) if seg > 1e-6 else 0.0)
+                res.append(q)
+        self.last_pts = np.asarray(res)
+        return np.clip(np.asarray(eng), 0, 1.5)
+
+    def drill(self, x, y, zbot, tool: ToolShape, op_id: str):
+        oi = self._op_index(op_id)
+        self._stamp([x, y, zbot], [x, y, zbot], tool, oi)
+
+
+# ---------------- setup simulation ----------------
+def _min3(a):
+    p = np.pad(a, 1, mode="edge")
+    out = a.copy()
+    for dj in (0, 1, 2):
+        for di in (0, 1, 2):
+            np.minimum(out, p[dj:dj + a.shape[0], di:di + a.shape[1]], out=out)
+    return out
+
+
+
+def _cluster(cells, depth, owner, ops, g, frame, n=10):
+    order = np.argsort(-depth)
+    seen, out = set(), []
+    for k in order:
+        j, i = cells[0][k], cells[1][k]
+        key = (int(i * g.cell // 5), int(j * g.cell // 5))
+        if key in seen:
+            continue
+        seen.add(key)
+        x, y = g.x0 + (i + 0.5) * g.cell, g.y0 + (j + 0.5) * g.cell
+        o = int(owner[j, i])
+        out.append({"op": ops[o] if 0 <= o < len(ops) else None, "x": round(float(x), 2), "y": round(float(y), 2),
+                    "depth": round(float(depth[k]), 3),
+                    "model": np.round(frame.model([x, y, 0.0]), 2).tolist()})
+        if len(out) >= n:
+            break
+    return out
+
+
+def simulate_setup(an, plan, setup, paths, cell=None, keep=False, engagement=None):
+    """Simulate one setup. engagement: optional dict filled with {op_id: [per-move arrays of ae/D]}."""
+    from .camgeo import make_frame
+
+    frame = make_frame(setup.approach, an.result["bbox"])
+    g, part = part_heightfield(an, frame, cell)
+    st = Stock(g, part)
+    kinds = {o.id: o.kind for o in setup.operations}
+    for o in setup.operations:
+        pa = paths.get(o.id)
+        if not pa or not (pa.moves or pa.cycle) or not o.tool.dia:
+            continue
+        tool = ToolShape.from_ref(o.tool)
+        st._op_index(o.id)
+        if o.kind in DRILLING and pa.cycle:
+            for x, y, _zt, zb in pa.cycle["points"]:
+                st.drill(x, y, zb, tool, o.id)
+            continue
+        per_move = []
+        for mv in pa.moves:
+            e = st.cut(mv["p"], tool, o.id, rapid=(mv["k"] == "rapid"))
+            per_move.append({"k": mv["k"], "eng": e, "pts": st.last_pts})
+        if engagement is not None:
+            engagement[o.id] = per_move
+    rest = st.h - part
+    # one cell of lateral tolerance: a wall cell whose centre the tool edge clips by less than a cell is not
+    # counted (a height map cannot resolve wall position finer than its cell)
+    gouge = _min3(part) - st.h
+    # spot drills and chamfer tools break edges on purpose: report those cells apart from gouges
+    intended = np.zeros_like(rest, bool)
+    for k, op_id in enumerate(st.ops):
+        if kinds.get(op_id) in EDGE_BREAK:
+            intended |= st.owner == k
+    gc = np.nonzero((gouge > GOUGE_TOL) & ~intended)
+    ec = np.nonzero((gouge > GOUGE_TOL) & intended)
+    rep = {
+        "setup": setup.id, "grid": g.meta(),
+        "removed_cm3": round(float((0 - st.h).sum()) * g.cell ** 2 / 1000, 2),
+        "ops": {k: {"removed_cm3": round(v, 3)} for k, v in st.removed.items()},
+        "rest": {"max_mm": round(float(rest.max()), 2),
+                 "over_0_5_pct": round(100.0 * float(np.mean(rest > 0.5)), 1),
+                 "volume_cm3": round(float(np.clip(rest, 0, None).sum()) * g.cell ** 2 / 1000, 2)},
+        "gouges": {"count": int(len(gc[0])), "area_mm2": round(len(gc[0]) * g.cell ** 2, 2),
+                   "max_depth": round(float(gouge[gc].max()), 3) if len(gc[0]) else 0.0,
+                   "worst": _cluster(gc, gouge[gc], st.owner, st.ops, g, frame) if len(gc[0]) else []},
+        "edge_breaks": {"count": int(len(ec[0])), "area_mm2": round(len(ec[0]) * g.cell ** 2, 2),
+                        "max_depth": round(float(gouge[ec].max()), 3) if len(ec[0]) else 0.0},
+        "rapid_hits": st.rapid_hits,
+        "limits": "Starts from the full block in every setup (earlier setups from other sides are not carried "
+                  "over); undercuts are not modelled; resolution %.2f mm (wall errors smaller than one cell are not "
+                  "detected)." % g.cell,
+    }
+    return (rep, st) if keep else (rep, None)

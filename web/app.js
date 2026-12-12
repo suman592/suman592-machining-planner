@@ -4,6 +4,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const OFF = !!window.__MPLAN__;
 let JOB = null, R = null, FEAT = {}, TOOL = {}, SETUP = {}, DYN = {}, DYNF = {}, MESH = null;
 let tab = 'ops', sel = null, pinned = null, sim = null;
+let CAMLOAD = null, camColor = 'type', stockMesh = null, stockSid = null;
 
 /* ---------------- upload ---------------- */
 async function loadMaterials() {
@@ -70,7 +71,7 @@ function index(result) {
   if (dt) dt.textContent = `Dynamic (${(R.dynamic || []).length})`;
 }
 function show(result, buf) {
-  index(result); CAM = null; CAMP = null; drawPaths([]);
+  index(result); CAM = null; CAMP = null; CAMLOAD = null; if (stockMesh) hideStock(); drawPaths([]);
   $('#upload').hidden = true; $('#app').classList.add('on');
   $('#partMeta').textContent = `${R.file} · ${R.size.map(v => v.toFixed(2)).join(' × ')} mm · ${R.features.length} features · ${R.seconds}s`;
   badge();
@@ -407,9 +408,11 @@ function camPanel() {
   if (CAM.status === 'running') return form + `<p style="padding:10px"><b>${esc(CAM.stage)}…</b></p>`;
   if (CAM.status === 'error') return form + `<p class="err" style="padding:10px">${esc(CAM.error)}</p>`;
   const t = CAM.totals;
-  let h = form + `<div class="camsum"><div><b>${t.programmed}</b> of ${t.ops} operations programmed · <b>${t.needs_data}</b> need cutting data · ≈ <b>${t.time_min}</b> min</div>
-    <div>${t.errors ? `<span class="err">${t.errors} program error(s)</span>` : '<span class="ok">Programs pass the machine checks</span>'}${t.warnings ? ` · ${t.warnings} warning(s)` : ''} · strategy: ${esc(CAM.source)}</div>
-    <div class="row2"><button class="hbtn" id="camAll">${camShowAll ? 'Hide' : 'Show'} all toolpaths</button><button class="hbtn" id="camZip">NC programs (.zip)</button></div></div>`;
+  let h = form + `<div class="camsum"><div><b>${t.programmed}</b> of ${t.ops} operations programmed · <b>${t.needs_data}</b> need cutting data${t.blocked ? ` · <span class="err">${t.blocked} not reachable</span>` : ''}</div>
+    <div>Cycle ≈ <b>${t.time_min}</b> min with the machine's acceleration and tool changes <span class="note">(${t.time_min_programmed} min at programmed feed)</span> · ${t.removed_cm3 ?? 0} cm³ removed</div>
+    <div>${t.errors ? `<span class="err">${t.errors} error(s)${t.sim_errors ? ` – ${t.sim_errors} from the stock simulation` : ''}</span>` : '<span class="ok">Programs pass the machine checks and the stock simulation</span>'}${t.warnings ? ` · ${t.warnings} warning(s)` : ''} · strategy: ${esc(CAM.source)}</div>
+    <div class="row2"><button class="hbtn" id="camAll">${camShowAll ? 'Hide' : 'Show'} all toolpaths</button><button class="hbtn" id="camColor">Colour: ${camColor === 'load' ? 'chip load' : 'move type'}</button><button class="hbtn" id="camZip">NC programs (.zip)</button><button class="hbtn" id="camFusion">Fusion script</button></div>
+    ${camColor === 'load' ? `<div class="legend"><i style="background:#90a4ae"></i>air <i style="background:#2979ff"></i>light <i style="background:#2e7d32"></i>as planned <i style="background:#ffab00"></i>heavy <i style="background:#d50000"></i>overload (vs planned ae/D)</div>` : ''}</div>`;
   if (CAM.ai) {
     const a = CAM.ai;
     h += `<div class="camai"><b>Claude strategy</b>${a.error ? `<div class="note">${esc(a.error)}</div>` : `<div>${esc(a.summary || '')}</div>
@@ -420,7 +423,8 @@ function camPanel() {
   if (CAM.warnings && CAM.warnings.length) h += `<div class="note" style="padding:4px 10px">${CAM.warnings.slice(0, 4).map(esc).join('<br>')}</div>`;
   CAM.setups.forEach(st => {
     const r = st.report;
-    h += `<div class="grp">${esc(st.id)} · ${esc(st.name)} · ${esc(st.wcs)} — ${r.ok ? 'OK' : r.errors + ' error(s)'} · ≈ ${r.stats.time_min} min <a href="#" data-prog="${esc(st.id)}">program</a></div>`;
+    const sm = st.sim, bad = sm && (sm.gouges.count || sm.rapid_hits.length);
+    h += `<div class="grp">${esc(st.id)} · ${esc(st.name)} · ${esc(st.wcs)} — ${r.ok ? 'OK' : r.errors + ' error(s)'} · ≈ ${r.cycle ? r.cycle.total_min : r.stats.time_min} min <a href="#" data-prog="${esc(st.id)}">program</a>${sm ? ` · <a href="#" data-stock="${esc(st.id)}" class="${bad ? 'err' : ''}">${stockSid === st.id ? 'hide stock' : 'stock'}${bad ? ' ⚠' : ''}</a>` : ''}</div>`;
     st.ops.forEach(oid => {
       const o = camOp(oid), s = opState(o);
       h += `<button class="item${sel === 'c:' + oid ? ' on' : ''}" data-key="c:${esc(oid)}"><span class="id">${esc(oid.split('-')[1] || oid)}</span><span class="t"><span class="st-${s}">${KIND_ICON[s]}</span> ${esc(o.kind.replace(/_/g, ' '))} · T${o.tool.t} Ø${o.tool.dia}</span><span class="s">${o.tool.article ? esc(o.tool.article) + ' · ' : ''}${o.params.vc ? 'Vc ' + o.params.vc + ' · vf ' + (o.params.vf ?? '–') : 'needs cutting data'}</span></button>`;
@@ -432,6 +436,9 @@ function camBind() {
   const go = $('#camGo'); if (go) go.onclick = startCam;
   const all = $('#camAll'); if (all) all.onclick = () => { camShowAll = !camShowAll; drawPaths(camShowAll ? Object.keys(CAMP || {}) : (sel && sel.startsWith('c:') ? [sel.slice(2)] : [])); renderList(); };
   const zip = $('#camZip'); if (zip) zip.onclick = e => download(`/api/jobs/${JOB}/cam/gcode.zip`, stem() + '_NC.zip', e.currentTarget);
+  const fus = $('#camFusion'); if (fus) fus.onclick = e => download(`/api/jobs/${JOB}/cam/fusion.py`, stem() + '_fusion_setup.py', e.currentTarget);
+  const col = $('#camColor'); if (col) col.onclick = () => { camColor = camColor === 'load' ? 'type' : 'load'; redrawPaths(); renderList(); };
+  document.querySelectorAll('[data-stock]').forEach(a => a.onclick = e => { e.preventDefault(); stockSid === a.dataset.stock ? hideStock() : showStock(a.dataset.stock); });
   document.querySelectorAll('[data-prog]').forEach(a => a.onclick = async e => { e.preventDefault(); showProgram(a.dataset.prog); });
 }
 async function loadMachines() { CAMM = await (await fetch('/api/machines')).json(); if (tab === 'cam') renderList(); }
@@ -439,7 +446,7 @@ async function startCam() {
   const body = {machine: $('#camMach').value, dynamic: $('#camDyn').checked, ai: $('#camAi').checked, note: $('#camNote').value};
   const r = await fetch(`/api/jobs/${JOB}/cam`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   const j = await r.json(); if (!r.ok) { toast(j.detail || 'Could not start.', true); return; }
-  CAM = j; CAMP = null; drawPaths([]); renderList(); pollCam();
+  CAM = j; CAMP = null; CAMLOAD = null; hideStock(); drawPaths([]); renderList(); pollCam();
 }
 function pollCam() {
   clearInterval(camPoll);
@@ -450,16 +457,99 @@ function pollCam() {
     if (tab === 'cam') renderList();
   }, 800);
 }
-async function loadPaths() { CAMP = await (await fetch(`/api/jobs/${JOB}/cam/paths`)).json(); if (camShowAll) drawPaths(Object.keys(CAMP)); }
+async function loadPaths() {
+  const j = await (await fetch(`/api/jobs/${JOB}/cam/paths`)).json();
+  CAMP = j.paths; CAMLOAD = j.load || {};
+  if (camShowAll) drawPaths(Object.keys(CAMP));
+  if (stockSid) showStock(stockSid);
+}
+function redrawPaths() { drawPaths(camShowAll ? Object.keys(CAMP || {}) : (sel && sel.startsWith('c:') ? [sel.slice(2)] : [])); }
+function loadColour(e, plan) {
+  if (e < 0.02) return [0.565, 0.643, 0.682];
+  const r = e / Math.max(plan || 0.35, 0.02);
+  if (r < 0.6) return [0.161, 0.475, 1];
+  if (r <= 1.3) return [0.18, 0.49, 0.196];
+  if (r <= 1.8) return [1, 0.671, 0];
+  return [0.835, 0, 0];
+}
+function showStock(sid) {
+  fetch(`/api/jobs/${JOB}/cam/stock/${sid}`).then(r => r.ok ? r.json() : null).then(S => {
+    if (!S) { toast('No simulated stock for this setup.', true); return; }
+    if (stockMesh) { scene.remove(stockMesh); stockMesh.geometry.dispose(); }
+    const {nx, ny, x0, y0, cell, R, origin} = S, pos = new Float32Array(nx * ny * 3), col = new Float32Array(nx * ny * 3);
+    const lo = S.z_bottom * 100;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const k = j * nx + i, x = x0 + (i + .5) * cell, y = y0 + (j + .5) * cell, z = S.h[k] / 100;
+      pos[3 * k] = x * R[0] + y * R[3] + z * R[6] + origin[0];
+      pos[3 * k + 1] = x * R[1] + y * R[4] + z * R[7] + origin[1];
+      pos[3 * k + 2] = x * R[2] + y * R[5] + z * R[8] + origin[2];
+      const f = S.flag[k], sh = .55 + .4 * (S.h[k] - lo) / Math.max(-lo, 1);
+      const c = f === 2 ? [0.9, 0.05, 0.1] : f === 1 ? [0.96, 0.7, 0.2] : [sh * .78, sh * .82, sh * .86];
+      col.set(c, 3 * k);
+    }
+    const idx = [];
+    for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) {
+      const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+      idx.push(a, b, d, a, d, c);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.setIndex(idx); g.computeVertexNormals();
+    stockMesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({vertexColors: true, metalness: .25, roughness: .6, side: THREE.DoubleSide}));
+    scene.add(stockMesh); stockSid = sid;
+    [base, hl, hov, cap].forEach(m => { if (m) { m.userData.wasVisible = m.visible; m.visible = false; } });
+    stockCard(sid, S.report); renderList();
+  });
+}
+function hideStock() {
+  if (stockMesh) { scene.remove(stockMesh); stockMesh.geometry.dispose(); stockMesh = null; }
+  stockSid = null;
+  [base, hl, hov, cap].forEach(m => { if (m && m.userData.wasVisible !== undefined) { m.visible = m.userData.wasVisible; delete m.userData.wasVisible; } });
+  if (base) base.visible = true;
+  renderList();
+}
+function stockCard(sid, r) {
+  if (!r) return;
+  const g = r.gouges, e = r.edge_breaks || {count: 0};
+  $('#card').innerHTML = `<button class="x" aria-label="Close">×</button><h2><span class="k">${esc(sid)}</span>simulated stock</h2>
+    <div class="sub">Height-map simulation of every move in this setup (red = cut below the part, amber = more than 0.5 mm left).</div>
+    <dl><dt>Removed</dt><dd>${r.removed_cm3} cm³</dd>
+    <dt>Left on the part</dt><dd>max ${r.rest.max_mm} mm · ${r.rest.over_0_5_pct}% of the area has more than 0.5 mm · ${r.rest.volume_cm3} cm³</dd>
+    <dt>Gouges</dt><dd>${g.count ? `<span class="err">${g.area_mm2} mm², up to ${g.max_depth} mm deep</span>` + g.worst.map(w => `<div class="note">${chip('c:' + w.op, w.op)} ${w.depth} mm at X${w.x} Y${w.y}</div>`).join('') : '<span class="ok">none</span>'}</dd>
+    <dt>Rapids into material</dt><dd>${r.rapid_hits.length ? r.rapid_hits.slice(0, 6).map(h => `<div class="note err">${chip('c:' + h.op, h.op)} ${h.depth} mm deep</div>`).join('') : '<span class="ok">none</span>'}</dd>
+    ${e.count ? `<dt>Edge breaks</dt><dd class="note">${e.area_mm2} mm² by spot drills / chamfer tools (intended)</dd>` : ''}
+    <dt>Limits</dt><dd class="note">${esc(r.limits)}</dd></dl>`;
+  $('#card').hidden = false;
+}
 const PCOL = {feed: 0x00b8d4, plunge: 0xff9100, rapid: 0xd7c24a};
 function drawPaths(ids) {
   camGroup.children.slice().forEach(c => { camGroup.remove(c); c.geometry.dispose(); });
   if (!CAMP) return;
-  const buf = {feed: [], plunge: [], rapid: []};
-  ids.forEach(id => (CAMP[id] || []).forEach(sg => {
-    const p = sg.p, a = buf[sg.k] || buf.feed;
-    for (let i = 0; i + 5 < p.length; i += 3) a.push(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
-  }));
+  const buf = {feed: [], plunge: [], rapid: []}, lp = [], lc = [];
+  ids.forEach(id => {
+    const L = camColor === 'load' && CAMLOAD && CAMLOAD[id];
+    (CAMP[id] || []).forEach(sg => {
+      if (L && sg.k === 'feed') return;
+      const p = sg.p, a = buf[sg.k] || buf.feed;
+      for (let i = 0; i + 5 < p.length; i += 3) a.push(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
+    });
+    if (L) {
+      const o = camOp(id), plan = o && o.load ? o.load.ae_d_plan : 0.35;
+      L.forEach(sg => {
+        const p = sg.p, e = sg.e;
+        for (let i = 0; i + 1 < e.length; i++) {
+          lp.push(p[3 * i], p[3 * i + 1], p[3 * i + 2], p[3 * i + 3], p[3 * i + 4], p[3 * i + 5]);
+          const c = loadColour(e[i + 1], plan); lc.push(...c, ...c);
+        }
+      });
+    }
+  });
+  if (lp.length) {
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(lc, 3));
+    const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({vertexColors: true, depthTest: false}));
+    l.renderOrder = 21; camGroup.add(l);
+  }
   Object.entries(buf).forEach(([k, a]) => {
     if (!a.length) return;
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(a, 3));
@@ -477,6 +567,7 @@ function camCard(id) {
     <dt>Cutting</dt><dd>Vc ${p.vc ?? '–'} · n ${p.n ?? '–'} · ${drill ? 'f ' + (p.f_rev ?? '–') + ' mm/rev' : 'fz ' + (p.fz ?? '–')} · vf ${p.vf ?? '–'} mm/min<br><span class="note">${esc(p.source || 'no catalogue data')}</span></dd>
     <dt>Engagement</dt><dd>${p.ap != null ? 'ap ' + p.ap + ' · ' : ''}${p.ae != null ? 'ae ' + p.ae + ' · ' : ''}stock ${p.stock_xy}/${p.stock_z} · ${esc(p.coolant)}${p.peck ? ' · peck ' + p.peck : ''}${p.depth ? ' · depth ' + p.depth : ''}</dd>
     ${p.entry ? `<dt>Entry</dt><dd>${esc(p.entry)}</dd>` : ''}
+    ${o.time_s != null ? `<dt>Simulation</dt><dd>≈ ${o.time_s < 90 ? o.time_s + ' s' : o.time_min + ' min'}${o.removed_cm3 != null ? ' · ' + o.removed_cm3 + ' cm³ removed' : ''}${o.load ? `<br>engagement ae/D median ${o.load.ae_d_p50} (planned ${o.load.ae_d_plan}), max ${o.load.ae_d_max} · air ${o.load.air_pct}% · overload ${o.load.overload_pct}%${o.load.hm_plan_um ? `<br>chip thickness ${o.load.hm_p10_um}–${o.load.hm_p90_um} µm (planned ${o.load.hm_plan_um} µm)` : ''}` : ''}</dd>` : ''}
     <dt>Features</dt><dd class="chips">${o.feature_ids.map(f => chip('f:' + f, f)).join('')}</dd>
     ${(o.notes || []).concat(o.warnings || []).length ? `<dt>Notes</dt><dd>${(o.notes || []).concat(o.warnings || []).map(n => `<div class="note">${esc(n)}</div>`).join('')}</dd>` : ''}</dl>
     <form class="opform" id="opform"><div class="note">${o.needs_data ? '<b>Enter cutting data to program this operation</b> (from the CERATIZIT catalogue).' : 'Adjust and save: the toolpath and program are regenerated and re-checked.'}</div>

@@ -115,3 +115,22 @@ def golden(name):
     if not p.exists():
         pytest.skip(f"golden part {name} not present (kept out of git)")
     return p
+
+
+@pytest.fixture
+def part_hidden_hole(tmp_path):
+    """Block 40x40 (Y up 30) hollowed from one side: a Ø5 blind hole drilled up from the cavity floor (Y=5) under a
+    solid roof, so it opens upward into the cavity but has material above it (not reachable from +Y or −Y)."""
+    s = cut(box(0, 0, 0, 40, 30, 40), box(-1, 5, 10, 25, 15, 20))          # side tunnel cavity from X−, Y 5..20
+    s = cut(s, cyl((12, 1, 20), (0, 1, 0), 2.5, 4.5))                        # Ø5 hole from the cavity floor down to Y=1
+    return write_step(s, tmp_path / "hidden.step")
+
+
+@pytest.fixture
+def part_dish(tmp_path):
+    """Block 50x20 (Y up) x 50 with a spherical dish in the top face: sphere R30 centred at (25, 45, 25),
+    so the dish is 5 deep (lowest point Y=15) and Ø ≈ 34.6 at the top."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
+
+    s = cut(box(0, 0, 0, 50, 20, 50), BRepPrimAPI_MakeSphere(gp_Pnt(25, 45, 25), 30).Shape())
+    return write_step(s, tmp_path / "dish.step")

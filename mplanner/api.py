@@ -416,8 +416,9 @@ def create_app(store: JobStore | None = None) -> FastAPI:
 
     @app.get("/api/machines")
     def machine_list():
-        from . import aistrategy
-        return {"machines": [m.model_dump() for m in _machines().values()], "ai_available": aistrategy.available()}
+        from . import aistrategy, ocl3d
+        return {"machines": [m.model_dump() for m in _machines().values()], "ai_available": aistrategy.available(),
+                "ocl3d": ocl3d.available()}
 
     @app.post("/api/jobs/{job_id}/cam")
     async def cam_start(job_id: str, body: CamRequest, request: Request):
@@ -449,6 +450,13 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             raise HTTPException(409, "The CAM run has not finished.")
         return j.cam.view(j.analysis)
 
+    @app.get("/api/jobs/{job_id}/cam/stock/{setup_id}")
+    def cam_stock(job_id: str, setup_id: str):
+        j = done_or_409(job_id)
+        if j.cam is None or j.cam.status != "done" or setup_id not in j.cam.stock:
+            raise HTTPException(404, "No simulated stock for this setup.")
+        return {**j.cam.stock[setup_id], "report": j.cam.sim.get(setup_id)}
+
     @app.post("/api/jobs/{job_id}/cam/ops/{op_id}")
     def cam_edit(job_id: str, op_id: str, body: OpEdit):
         j = done_or_409(job_id)
@@ -468,6 +476,16 @@ def create_app(store: JobStore | None = None) -> FastAPI:
         if j.cam is None or setup_id not in j.cam.programs:
             raise HTTPException(404, "Unknown program.")
         return Response(j.cam.programs[setup_id], media_type="text/plain")
+
+    @app.get("/api/jobs/{job_id}/cam/fusion.py")
+    def cam_fusion(job_id: str):
+        j = done_or_409(job_id)
+        if j.cam is None or j.cam.status != "done":
+            raise HTTPException(409, "The CAM run has not finished.")
+        from .fusion_export import script
+        stem = pathlib.Path(j.filename).stem
+        return Response(script(j.cam.plan, j.cam.paths, j.analysis.result), media_type="text/x-python",
+                        headers=attachment(stem + "_fusion_setup.py"))
 
     @app.get("/api/jobs/{job_id}/cam/gcode.zip")
     def cam_zip(job_id: str):

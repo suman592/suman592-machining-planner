@@ -76,7 +76,7 @@ def test_cam_flow_with_engineer_data(client, part_thru_hole):
 def test_cam_paths_in_model_coordinates(client, part_deep_pocket):
     jid = analysed(client, part_deep_pocket)
     s = cam(client, jid, dynamic=False)
-    paths = client.get(f"/api/jobs/{jid}/cam/paths").json()
+    paths = client.get(f"/api/jobs/{jid}/cam/paths").json()["paths"]
     rough = next(o for o in s["ops"] if o["kind"] == "pocket_rough")
     segs = paths[rough["id"]]
     ys = [segs[i]["p"][k + 1] for i in range(len(segs)) if segs[i]["k"] == "feed" for k in range(0, len(segs[i]["p"]), 3)]
@@ -86,3 +86,50 @@ def test_cam_paths_in_model_coordinates(client, part_deep_pocket):
 def test_cam_rejects_unknown_machine(client, part_thru_hole):
     jid = analysed(client, part_thru_hole)
     assert client.post(f"/api/jobs/{jid}/cam", json={"machine": "nope"}).status_code == 400
+
+
+def test_cam_simulation_cycle_time_and_stock_view(client, part_deep_pocket):
+    jid = analysed(client, part_deep_pocket)
+    s = cam(client, jid, dynamic=True)
+    assert s["status"] == "done"
+    st = s["setups"][0]
+    assert st["sim"]["gouges"]["count"] == 0 and st["sim"]["rapid_hits"] == []
+    assert st["sim"]["removed_cm3"] > 10
+    cyc = st["report"]["cycle"]
+    assert cyc["total_s"] > cyc["programmed_s"] * 0.95 and cyc["tool_changes"] >= 1
+    assert s["totals"]["time_min"] == pytest.approx(sum(x["report"]["cycle"]["total_s"] for x in s["setups"]) / 60, abs=0.15)
+    assert s["totals"]["time_min_programmed"] <= s["totals"]["time_min"] + 0.1
+    rough = next(o for o in s["ops"] if o["kind"] in ("pocket_rough", "pocket_trochoidal") and o["has_path"])
+    assert rough["load"]["steps"] > 10 and 0 <= rough["load"]["air_pct"] <= 100
+    assert rough["time_s"] > 0
+    v = client.get(f"/api/jobs/{jid}/cam/stock/{st['id']}").json()
+    assert v["nx"] * v["ny"] == len(v["h"]) == len(v["part"]) == len(v["flag"])
+    assert len(v["R"]) == 9 and len(v["origin"]) == 3
+    assert min(v["h"]) < -1000                        # the pocket (heights in 1/100 mm)
+    paths = client.get(f"/api/jobs/{jid}/cam/paths").json()
+    assert rough["id"] in paths["load"] and len(paths["load"][rough["id"]][0]["e"]) * 3 == len(paths["load"][rough["id"]][0]["p"])
+    assert rough["id"] in paths["paths"]
+    assert client.get(f"/api/jobs/{jid}/cam/stock/OP99").status_code == 404
+
+
+def test_sim_errors_count_in_totals(client, part_deep_pocket):
+    jid = analysed(client, part_deep_pocket)
+    cam(client, jid, dynamic=False)
+    job = client.app.state.store.get(jid)
+    run = job.cam
+    o = next(o for s_ in run.plan.setups for o in s_.operations if o.kind == "pocket_rough")
+    mv = min((m for m in run.paths[o.id].moves if m["k"] == "feed"), key=lambda m: min(q[2] for q in m["p"]))
+    for p in mv["p"]:
+        p[2] -= 2.0                                   # the deepest pass 2 mm below plan → 1.9 mm into the floor
+    run._simulate(job.analysis, only={o.setup_id})
+    s = run.summary()
+    assert s["totals"]["sim_errors"] >= 1 and s["totals"]["errors"] >= 1
+
+
+def test_fusion_script_download(client, part_deep_pocket):
+    import ast
+    jid = analysed(client, part_deep_pocket)
+    cam(client, jid)
+    r = client.get(f"/api/jobs/{jid}/cam/fusion.py")
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    ast.parse(r.text)

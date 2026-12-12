@@ -89,6 +89,7 @@ try:
     st, off = get(f"{base}/api/jobs/{jid}/offline")
     assert st == 200 and b"__MPLAN__" in off and b'data-tab="dyn"' in off
     assert "dynamic" in res
+    assert getj(f"{base}/api/machines")["ocl3d"] is True, "OpenCAMLib (3D finishing) is missing from the build"
     print(f"SMOKE OK: {len(res['features'])} features, {len(res['plan']['tools'])} tools, {res['seconds']} s")
 finally:
     srv.terminate()
