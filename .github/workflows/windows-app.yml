@@ -54,15 +54,28 @@ jobs:
           name: MachiningPlanner-Setup
           path: dist/*.exe
           retention-days: 14
-      - name: Publish release "desktop-latest"
+      - name: Upload installer to Hugging Face (private download)
         if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          HF_TOKEN: ${{ secrets.Secret_TOKEN || secrets.HF_TOKEN }}
+        run: |
+          if (-not $env:HF_TOKEN) { Write-Host "::warning::No Hugging Face token secret – installer not uploaded to HF."; exit 0 }
+          python -m pip install -q huggingface_hub
+          python packaging\windows\upload_hf.py (Get-ChildItem dist\*.exe).FullName "${{ github.sha }}"
+          if ($LASTEXITCODE) { throw "upload to Hugging Face failed" }
+      - name: Publish GitHub release
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete desktop-latest --yes --cleanup-tag 2>$null
           $sha = "${{ github.sha }}".Substring(0, 7)
-          gh release create desktop-latest (Get-ChildItem dist\*.exe).FullName `
+          # a new release per build: nothing is deleted unless the new one was created
+          gh release create "desktop-$sha" (Get-ChildItem dist\*.exe).FullName `
             --target ${{ github.sha }} --prerelease `
-            --title "Machining Planner for Windows (latest, $sha)" `
+            --title "Machining Planner for Windows ($sha)" `
             --notes "Windows installer built from $sha. Double-click to install; no admin rights needed. Runs fully on your PC."
+          if ($LASTEXITCODE) { Write-Host "::warning::GitHub release not created (check Settings > Actions > General > Workflow permissions: Read and write). The installer is on Hugging Face and in the run artifacts."; exit 0 }
+          gh release list --limit 50 --json tagName -q '.[].tagName' | Where-Object { $_ -like 'desktop-*' -and $_ -ne "desktop-$sha" } | Select-Object -Skip 2 | ForEach-Object { gh release delete $_ --yes --cleanup-tag }

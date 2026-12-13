@@ -32,7 +32,7 @@ def test_mcp_analyze_then_explain(monkeypatch, part_thru_hole):
                                      "clientInfo": {"name": "t", "version": "1"}})
         assert init.status_code == 200, init.text
         names = {t["name"] for t in rpc(c, "tools/list", {}, i=2).json()["result"]["tools"]}
-        assert {"analyze_part", "get_features", "get_operation_plan", "get_tool_plan", "get_dynamic_milling", "generate_cam", "get_cam_program", "explain_recommendation",
+        assert {"analyze_part", "get_features", "get_operation_plan", "get_tool_plan", "get_dynamic_milling", "generate_cam", "get_cam_program", "get_cam_simulation", "get_fusion_script", "explain_recommendation",
                 "add_correction", "export_links"} <= names
         b64 = base64.b64encode(part_thru_hole.read_bytes()).decode()
         r = rpc(c, "tools/call", {"name": "analyze_part", "arguments": {"model_base64": b64, "filename": "t.step",
@@ -41,3 +41,13 @@ def test_mcp_analyze_then_explain(monkeypatch, part_thru_hole):
         assert out["material"]["subgroup"] == "P.4.2" and out["features"] >= 1
         r = rpc(c, "tools/call", {"name": "explain_recommendation", "arguments": {"job_id": out["job_id"], "item_id": "H1"}}, i=4)
         assert "steps" in r.text
+        jid = out["job_id"]
+        r = rpc(c, "tools/call", {"name": "generate_cam", "arguments": {"job_id": jid}}, i=5).json()
+        assert "error" not in r, r
+        r = rpc(c, "tools/call", {"name": "get_cam_simulation", "arguments": {"job_id": jid}}, i=6).json()
+        res = r["result"]
+        sim = res["structuredContent"] if "structuredContent" in res else json.loads(res["content"][0]["text"])
+        sim = sim.get("result", sim)
+        assert sim["setups"] and "gouges" in sim["setups"][0]["sim"] and "access" in sim
+        r = rpc(c, "tools/call", {"name": "get_fusion_script", "arguments": {"job_id": jid}}, i=7)
+        assert "adsk.cam" in r.text

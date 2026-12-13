@@ -19,6 +19,8 @@ except Exception:  # noqa: BLE001
     _ocl = None
 
 LAST_STEP: dict = {}         # op_id → stepover used (for reports and tests)
+STEEP_DEG = 50.0             # surfaces steeper than this get a Z-level pass
+STEEP_SHARE = 0.15           # … when at least this share of the feature's area is steep
 
 
 def available() -> bool:
@@ -108,6 +110,55 @@ def raster(an, frame, region, tool, stepover, z_floor, angle_deg=0.0, sampling=N
     return out
 
 
+def steep_share(an, frame, fids) -> float:
+    """Share of the features' surface area steeper than STEEP_DEG in the setup frame."""
+    from .camgeo import _feature_faces
+
+    tot = steep = 0.0
+    c = math.cos(math.radians(STEEP_DEG))
+    for fid in fids:
+        _, faces = _feature_faces(an, fid)
+        for fr in faces:
+            pts, tris = triangulation(fr.face)
+            if pts is None or not len(tris):
+                continue
+            P = frame.local(pts)
+            n = np.cross(P[tris[:, 1]] - P[tris[:, 0]], P[tris[:, 2]] - P[tris[:, 0]])
+            a = np.linalg.norm(n, axis=1)
+            ok = a > 1e-12
+            nz = np.abs(n[ok, 2]) / a[ok]
+            tot += float(a[ok].sum())
+            steep += float(a[ok][nz < c].sum())
+    return steep / tot if tot > 0 else 0.0
+
+
+def waterline(an, frame, region, tool, z_levels, sampling=None, _cache=None):
+    """Constant-Z loops (tool tip) around the part at each level, kept inside the region box."""
+    surf = part_surface(an, frame, _cache)
+    cut = cutter(tool)
+    x0, y0, x1, y1 = region
+    out = []
+    for z in z_levels:
+        w = _ocl.Waterline()
+        w.setSTL(surf)
+        w.setCutter(cut)
+        w.setZ(float(z))
+        w.setSampling(sampling or max(min(tool.dia / 10, 0.25), 0.03))
+        w.run()
+        for loop in w.getLoops():
+            cur = []
+            for p in list(loop) + list(loop[:1]):
+                if x0 <= p.x <= x1 and y0 <= p.y <= y1:
+                    cur.append([p.x, p.y, float(z)])
+                elif cur:
+                    if len(cur) > 1:
+                        out.append(cur)
+                    cur = []
+            if len(cur) > 1:
+                out.append(cur)
+    return out
+
+
 def ball_finish(path, an, frame, op, region, z_lo, clear, _cache=None):
     """Fill an OpPath with a gouge-free 3D raster over the region; returns False if nothing could be made."""
     st = float(op.params.ae or 0.1 * op.tool.dia)
@@ -121,7 +172,23 @@ def ball_finish(path, an, frame, op, region, z_lo, clear, _cache=None):
         path.add("plunge", [[x, y, z]])
         path.add("feed", rn)
         path.add("rapid", [[rn[-1][0], rn[-1][1], clear]])
-    path.warnings.append(f"3D finish: OpenCAMLib drop-cutter raster against the whole part, stepover {st:.3f} mm "
-                         f"(scallop ≈ {1000 * scallop(op.tool.dia, st):.1f} µm on flat areas; steeper areas get "
-                         "wider scallops – add a Z-level pass on steep walls).")
+    share = steep_share(an, frame, op.feature_ids)
+    msg = (f"3D finish: OpenCAMLib drop-cutter raster against the whole part, stepover {st:.3f} mm "
+           f"(scallop ≈ {1000 * scallop(op.tool.dia, st):.1f} µm on flat areas)")
+    if share >= STEEP_SHARE:
+        top = min(0.0, max(p[2] for rn in runs for p in rn))
+        n = max(1, int(math.ceil((top - z_lo) / st)))
+        levels = [top - (top - z_lo) * k / n for k in range(1, n + 1)]
+        loops = waterline(an, frame, region, op.tool, levels, _cache=_cache)
+        for lp in loops:
+            x, y, z = lp[0]
+            path.add("rapid", [[x, y, clear], [x, y, 2.0]])
+            path.add("plunge", [[x, y, z]])
+            path.add("feed", lp)
+            path.add("rapid", [[lp[-1][0], lp[-1][1], clear]])
+        msg += (f"; plus a Z-level pass on the steep walls ({100 * share:.0f}% of the surface is steeper than "
+                f"{STEEP_DEG:.0f}°), {len(levels)} levels at {(top - z_lo) / n:.3f} mm stepdown (same scallop).")
+    else:
+        msg += "; no steep walls, so no constant-Z pass is needed."
+    path.warnings.append(msg)
     return True

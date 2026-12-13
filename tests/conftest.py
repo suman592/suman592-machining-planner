@@ -134,3 +134,22 @@ def part_dish(tmp_path):
 
     s = cut(box(0, 0, 0, 50, 20, 50), BRepPrimAPI_MakeSphere(gp_Pnt(25, 45, 25), 30).Shape())
     return write_step(s, tmp_path / "dish.step")
+
+
+@pytest.fixture
+def part_bowl(tmp_path):
+    """Block 50x30 (Y up) x 50 with a hemispherical bowl R14 in the top face (centre on the top, Y=30):
+    14 deep, walls vertical at the rim – steep freeform surface."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
+
+    s = cut(box(0, 0, 0, 50, 30, 50), BRepPrimAPI_MakeSphere(gp_Pnt(25, 30, 25), 14).Shape())
+    return write_step(s, tmp_path / "bowl.step")
+
+
+@pytest.fixture
+def part_roofed_thru_hole(tmp_path):
+    """Block 40x30 (Y up) x 40 with a side tunnel (Y 10..20) under a solid roof and a Ø5 through hole from the
+    tunnel floor to the bottom face: blocked from +Y by the roof, open from −Y."""
+    s = cut(box(0, 0, 0, 40, 30, 40), box(-1, 10, 10, 25, 10, 20))
+    s = cut(s, cyl((12, -1, 20), (0, 1, 0), 2.5, 12))
+    return write_step(s, tmp_path / "roofed.step")

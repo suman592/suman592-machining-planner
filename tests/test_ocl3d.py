@@ -73,3 +73,34 @@ def test_fallback_without_ocl(part_dish, monkeypatch):
 
 def test_scallop_height_formula():
     assert ocl3d.scallop(6, 0.6) == pytest.approx(3 - math.sqrt(9 - 0.09), rel=1e-9)
+
+
+def test_steep_share_of_bowl_and_dish(part_bowl, part_dish):
+    for part, lo, hi in ((part_bowl, 0.3, 0.8), (part_dish, 0.0, 0.05)):
+        an, plan, _ = build(part)
+        s, o = ball_op(plan)
+        fr = camgeo.make_frame(s.approach, an.result["bbox"])
+        assert lo <= ocl3d.steep_share(an, fr, o.feature_ids) <= hi
+
+
+@needs_ocl
+def test_bowl_gets_z_level_pass_without_gouge(part_bowl):
+    an, plan, paths = build(part_bowl)
+    s, o = ball_op(plan)
+    pa = paths[o.id]
+    assert any("Z-level" in w for w in pa.warnings)
+    flat_z = [round(m["p"][0][2], 3) for m in pa.moves if m["k"] == "feed" and len(m["p"]) > 3
+              and abs(m["p"][0][2] - m["p"][-1][2]) < 1e-6 and len({round(q[2], 6) for q in m["p"]}) == 1]
+    levels = sorted(set(flat_z))
+    assert len(levels) >= 5
+    gaps = np.diff(levels)
+    assert gaps.max() <= o.params.ae + 1e-3                 # stepdown ≤ stepover → same scallop on walls
+    rep, _ = stocksim.simulate_setup(an, plan, s.model_copy(update={"operations": [o]}), paths, cell=0.25)
+    assert rep["gouges"]["count"] == 0
+
+
+@needs_ocl
+def test_shallow_dish_has_no_z_level_pass(part_dish):
+    _, plan, paths = build(part_dish)
+    _, o = ball_op(plan)
+    assert not any("Z-level" in w for w in paths[o.id].warnings)

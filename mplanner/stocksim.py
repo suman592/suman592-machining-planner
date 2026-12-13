@@ -194,6 +194,17 @@ class Stock:
         elif L2 <= 1e-12:
             z = np.full_like(X, min(p0[2], p1[2]))
         zc = z + tool.dz(np.minimum(r, R))
+        if tool.corner_r > 0 and abs(dzs) > 1e-9 and L2 > 1e-12:
+            # shaped tool on a sloped move: the lowest point a cell sees lies anywhere in the window where the
+            # tool reaches it; sample the window (5 positions) and keep the lowest valid cut
+            half = np.sqrt(np.clip(R * R - ((X - p0[0]) * dy - (Y - p0[1]) * dx) ** 2 / L2, 0, None)) / math.sqrt(L2)
+            best = zc
+            for k in (-1.0, -0.5, 0.5, 1.0):
+                tk = np.clip(t + k * half, 0, 1)
+                rk = np.hypot(X - (p0[0] + tk * dx), Y - (p0[1] + tk * dy))
+                zk = np.where(rk <= R, p0[2] + tk * dzs + tool.dz(np.minimum(rk, R)), np.inf)
+                best = np.minimum(best, zk)
+            zc = best
         sub = self.h[j0:j1, i0:i1]
         own = self.owner[j0:j1, i0:i1]
         zc = np.maximum(zc, g.z_bottom)
@@ -227,16 +238,9 @@ class Stock:
         for a, b in zip(P[:-1], P[1:]):
             L = float(np.hypot(*(b[:2] - a[:2])))
             n = max(1, int(math.ceil(L / step)))
-            # shaped tools on sloped moves: short sub-steps so the closest-point profile is exact enough
-            sub = 1 if tool.corner_r <= 0 else max(1, int(math.ceil(abs(b[2] - a[2]) / n / 0.005)))
             for k in range(1, n + 1):
                 q = a + (b - a) * (k / n)
-                newly = 0
-                for m in range(1, sub + 1):
-                    qa = res[-1] + (q - res[-1]) * ((m - 1) / sub)
-                    qb = res[-1] + (q - res[-1]) * (m / sub)
-                    nn, _ = self._stamp(qa, qb, tool, oi)
-                    newly += nn
+                newly, _ = self._stamp(res[-1], q, tool, oi)
                 seg = L / n
                 eng.append(newly * self.grid.cell ** 2 / (2 * tool.R * seg) if seg > 1e-6 else 0.0)
                 res.append(q)

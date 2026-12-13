@@ -81,7 +81,32 @@ def build_mcp(store: JobStore):
         j.cam = CamRun(machine, dynamic, ai)
         j.cam.run(j.analysis)
         s = j.cam.summary()
-        return {k: s.get(k) for k in ("status", "error", "totals", "warnings", "notes", "setups", "ai", "review")}
+        return {k: s.get(k) for k in ("status", "error", "totals", "warnings", "notes", "setups", "access", "ai",
+                                      "review")}
+
+    @mcp.tool()
+    def get_cam_simulation(job_id: str) -> dict:
+        """Stock simulation of the last generate_cam run: per setup removed volume, rest stock, gouges (with the
+        operation that caused them), rapids into material and cycle time; per operation engagement and chip load;
+        holes that need an access decision."""
+        j = _job(job_id)
+        if j.cam is None or j.cam.status != "done":
+            raise ValueError("Run generate_cam first.")
+        s = j.cam.summary()
+        return {"setups": [{"id": x["id"], "sim": x["sim"], "cycle": (x["report"] or {}).get("cycle")} for x in s["setups"]],
+                "ops": [{"id": o["id"], "kind": o["kind"], "time_s": o["time_s"], "removed_cm3": o["removed_cm3"],
+                         "load": o["load"]} for o in s["ops"]],
+                "access": s["access"], "totals": s["totals"]}
+
+    @mcp.tool()
+    def get_fusion_script(job_id: str) -> str:
+        """Python script that rebuilds the setups (same WCS), CERATIZIT tools and operations of the last
+        generate_cam run in Autodesk Fusion CAM (run it in Fusion with the part open)."""
+        from .fusion_export import script
+        j = _job(job_id)
+        if j.cam is None or j.cam.status != "done":
+            raise ValueError("Run generate_cam first.")
+        return script(j.cam.plan, j.cam.paths, j.analysis.result)
 
     @mcp.tool()
     def get_cam_program(job_id: str, setup_id: str) -> str:

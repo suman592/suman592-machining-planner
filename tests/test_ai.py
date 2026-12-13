@@ -129,3 +129,19 @@ def test_review_pass(part_deep_pocket):
     fc = FakeClient([[Use("r1", "submit_review", {"approve": True, "findings": [{"severity": "info", "message": "ok"}]})]])
     out = ai.review(plan, {"OP10": {"ok": True, "items": [], "stats": {}}}, cl=fc)
     assert out["approve"] and fc.calls[0]["tool_choice"] == {"type": "tool", "name": "submit_review"}
+
+
+def test_review_sees_simulation_engagement_and_access(part_deep_pocket):
+    import json
+    an, plan = setup_plan(part_deep_pocket)
+    fc = FakeClient([[Use("r1", "submit_review", {"approve": False, "findings": []})]])
+    sim = {"OP10": {"gouges": {"count": 3, "max_depth": 0.4, "worst": [{"op": "OP10-01"}]}, "rapid_hits": [],
+                    "rest": {"max_mm": 0.2}, "removed_cm3": 12.0}}
+    load = {"OP10-01": {"summary": {"air_pct": 40.0}, "view": []}}
+    acc = [{"op": "OP10-02", "setup": "OP10", "kind": "drill", "dia": 3.2, "reason": "blind hole under an overhang",
+            "options": []}]
+    ai.review(plan, {"OP10": {"ok": True, "items": [], "stats": {}}}, cl=fc, sim=sim, load=load, access=acc)
+    sent = json.loads(fc.calls[0]["messages"][0]["content"])
+    assert sent["simulation"]["OP10"]["gouges"]["count"] == 3
+    assert sent["engagement"]["OP10-01"]["air_pct"] == 40.0
+    assert sent["access_review"][0]["reason"].startswith("blind")

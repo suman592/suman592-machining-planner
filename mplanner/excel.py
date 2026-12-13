@@ -58,6 +58,60 @@ def _dims(f):
     return "; ".join(parts)
 
 
+def _sim_sheet(wb, cam):
+    """Stock simulation, cycle time, engagement and access review of the CAM run."""
+    ws = wb.create_sheet("Simulation")
+    t = cam["totals"]
+    _title(ws, "Stock simulation and cycle time",
+           f"Height-map simulation of every move · cycle with the machine's acceleration and tool changes "
+           f"({cam['machine']['name']}) · estimates for proposals – verify in CAM simulation before machining")
+    rows = []
+    for s in cam["setups"]:
+        sm, cy = s.get("sim") or {}, (s["report"] or {}).get("cycle") or {}
+        g, r = sm.get("gouges") or {}, sm.get("rest") or {}
+        rows.append((s["id"], sm.get("removed_cm3"), r.get("max_mm"), r.get("over_0_5_pct"), g.get("area_mm2"),
+                     g.get("max_depth"), len(sm.get("rapid_hits") or []), (sm.get("edge_breaks") or {}).get("area_mm2"),
+                     cy.get("total_min"), cy.get("programmed_min"), cy.get("tool_changes")))
+    hdr = ["Setup", "Removed (cm³)", "Max rest (mm)", "Area > 0.5 mm rest (%)", "Gouges (mm²)", "Max gouge (mm)",
+           "Rapids into material", "Edge breaks (mm²)", "Cycle (min)", "At programmed feed (min)", "Tool changes"]
+    _table(ws, 4, hdr, rows, [8, 12, 11, 13, 11, 11, 11, 12, 10, 12, 10])
+    tr = 5 + len(rows)
+    ws.cell(tr, 1, "Total").font = Font(name=ARIAL, bold=True)
+    for col in (2, 5, 7, 9, 10, 11):
+        L = get_column_letter(col)
+        c = ws.cell(tr, col, f"=SUM({L}5:{L}{tr - 1})")
+        c.font = Font(name=ARIAL, bold=True)
+        c.number_format = "0.0"
+    r0 = tr + 2
+    ws.cell(r0, 1, "Operations").font = Font(name=ARIAL, bold=True, size=11, color=RED)
+    orows = []
+    for o in cam["ops"]:
+        ld = o.get("load") or {}
+        orows.append((o["setup_id"], o["id"], o["kind"], o["tool"]["dia"], o.get("time_s"), o.get("removed_cm3"),
+                      ld.get("ae_d_plan"), ld.get("ae_d_p50"), ld.get("ae_d_max"), ld.get("air_pct"),
+                      ld.get("overload_pct"), ld.get("hm_plan_um"), ld.get("hm_p10_um"), ld.get("hm_p90_um")))
+    _table(ws, r0 + 1, ["Setup", "Op", "Kind", "Ø", "Time (s)", "Removed (cm³)", "ae/D planned", "ae/D median",
+                        "ae/D max", "Air cutting (%)", "Overload (%)", "hm planned (µm)", "hm P10 (µm)", "hm P90 (µm)"],
+           orows, [8, 10, 16, 6, 9, 11, 10, 10, 9, 10, 10, 11, 10, 10])
+    a0 = r0 + 3 + len(orows)
+    ws.cell(a0, 1, "Access review").font = Font(name=ARIAL, bold=True, size=11, color=RED)
+    acc = cam.get("access") or []
+    if acc:
+        _table(ws, a0 + 1, ["Op", "Setup", "Kind", "Ø", "Reason", "Positions", "Options"],
+               [(a["op"], a["setup"], a["kind"], a["dia"], a["reason"], a["positions_blocked"], " / ".join(a["options"]))
+                for a in acc], [10, 8, 14, 6, 34, 9, 120])
+        a0 += 2 + len(acc)
+    else:
+        ws.cell(a0 + 1, 1, "All hole positions are reachable from their setups.")
+        a0 += 2
+    lim = next(((s.get("sim") or {}).get("limits") for s in cam["setups"] if s.get("sim")), None)
+    if lim:
+        ws.cell(a0 + 1, 1, "Limits: " + lim).font = Font(name=ARIAL, italic=True, size=9)
+    ws.cell(a0 + 2, 1, f"Totals: {t.get('time_min')} min cycle, {t.get('removed_cm3')} cm³ removed, "
+                       f"{t.get('sim_errors', 0)} simulation error(s).").font = Font(name=ARIAL, size=9)
+    ws.freeze_panes = "B5"
+
+
 def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | None = None) -> bytes:
     wb = Workbook()
     mat, plan = result["material"], result["plan"]
@@ -256,11 +310,14 @@ def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | Non
                [7, 10, 16, 34, 16, 6, 13, 6, 7, 8, 7, 7, 8, 7, 7, 8, 30, 8, 18, 9, 60])
         rr = 6 + len(crows)
         cs.cell(rr, 1, "Program checks").font = Font(name=ARIAL, bold=True, size=11, color=RED)
-        _table(cs, rr + 1, ["Setup", "WCS", "Result", "Errors", "Warnings", "Time (min)", "Tool changes"],
+        _table(cs, rr + 1, ["Setup", "WCS", "Result", "Errors", "Warnings", "Cycle (min)", "At programmed feed (min)",
+                            "Tool changes"],
                [(s["id"], s["wcs"], "OK" if s["report"]["ok"] else "ERRORS", s["report"]["errors"], s["report"]["warnings"],
+                 (s["report"].get("cycle") or {}).get("total_min", s["report"]["stats"]["time_min"]),
                  s["report"]["stats"]["time_min"], s["report"]["stats"]["tool_changes"]) for s in cam["setups"]],
-               [7, 10, 16, 34, 16, 6, 13])
+               [7, 10, 16, 34, 16, 6, 13, 9])
         cs.freeze_panes = "C5"
+        _sim_sheet(wb, cam)
 
     for ws in wb.worksheets:
         ws.sheet_view.showGridLines = False

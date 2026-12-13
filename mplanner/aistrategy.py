@@ -384,8 +384,10 @@ def refine(an, plan: MachiningPlan, cl=None, note: str = "") -> dict:
             "rejected": rejected, "log": sess.log}
 
 
-def review(plan: MachiningPlan, reports: dict, cl=None) -> dict | None:
-    """Second pass: Claude reads the verifier reports and the plan; findings are advisory."""
+def review(plan: MachiningPlan, reports: dict, cl=None, sim: dict | None = None, load: dict | None = None,
+           access: list | None = None) -> dict | None:
+    """Second pass: Claude reads the verifier reports, the stock simulation, the simulated engagement and the
+    access review with the plan; findings are advisory."""
     if cl is None:
         if not available():
             return None
@@ -394,10 +396,20 @@ def review(plan: MachiningPlan, reports: dict, cl=None) -> dict | None:
                                                      "n": o.params.n, "vf": o.params.vf, "ap": o.params.ap, "ae": o.params.ae,
                                                      "coolant": o.params.coolant, "needs_data": o.needs_data}
                                                     for s in plan.setups for o in s.operations][:200],
-               "verifier": {k: {"ok": v["ok"], "items": v["items"][:30], "stats": v["stats"]} for k, v in reports.items()}}
+               "verifier": {k: {"ok": v["ok"], "items": v["items"][:30], "stats": v["stats"],
+                                "cycle": {c: (v.get("cycle") or {}).get(c) for c in ("total_min", "programmed_min",
+                                                                                     "tool_changes")}}
+                            for k, v in reports.items()},
+               "simulation": {k: {"gouges": {g: v["gouges"][g] for g in ("count", "max_depth", "worst")},
+                                  "rapid_hits": v["rapid_hits"][:10], "rest": v["rest"], "removed_cm3": v["removed_cm3"]}
+                              for k, v in (sim or {}).items()},
+               "engagement": {k: v.get("summary") for k, v in (load or {}).items() if v.get("summary")},
+               "access_review": [{x: a[x] for x in ("op", "setup", "kind", "dia", "reason")} for a in (access or [])]}
     resp = cl.messages.create(model=MODEL, max_tokens=2000, system=SYSTEM.split("Rules")[0] +
-                              "Review the generated NC programs' plan and the verifier report. Flag anything unsafe "
-                              "or wasteful. Call submit_review once.", tools=[REVIEW_TOOL],
+                              "Review the generated NC programs' plan, the verifier report, the stock simulation "
+                              "(gouges, rapids into material, rest stock), the simulated engagement per operation "
+                              "(air cutting, overload, chip thickness vs plan) and the access review. Flag anything "
+                              "unsafe or wasteful. Call submit_review once.", tools=[REVIEW_TOOL],
                               tool_choice={"type": "tool", "name": "submit_review"},
                               messages=[{"role": "user", "content": json.dumps(compact)[:60000]}])
     for b in _blocks(resp):

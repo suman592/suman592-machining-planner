@@ -133,3 +133,22 @@ def test_fusion_script_download(client, part_deep_pocket):
     r = client.get(f"/api/jobs/{jid}/cam/fusion.py")
     assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
     ast.parse(r.text)
+
+
+def test_access_review_in_summary(client, part_hidden_hole):
+    jid = analysed(client, part_hidden_hole)
+    s = cam(client, jid)
+    assert s["totals"]["access_review"] == len(s["access"]) >= 1
+    assert s["access"][0]["options"]
+
+
+def test_excel_simulation_sheet(client, part_hidden_hole):
+    jid = analysed(client, part_hidden_hole)
+    s = cam(client, jid)
+    wb = openpyxl.load_workbook(io.BytesIO(client.get(f"/api/jobs/{jid}/excel").content))
+    assert "Simulation" in wb.sheetnames
+    ws = wb["Simulation"]
+    cells = {c.value for row in ws.iter_rows() for c in row if c.value is not None}
+    assert "Gouges (mm²)" in cells and "Cycle (min)" in cells and "Access review" in cells
+    assert any(isinstance(v, str) and v.startswith("=SUM(") for v in cells)
+    assert {st["id"] for st in s["setups"]} <= cells

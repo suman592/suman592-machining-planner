@@ -12,7 +12,7 @@ import zipfile
 
 import numpy as np
 
-from . import aistrategy, camgeo, camplan, cycletime, post, stocksim
+from . import access, aistrategy, camgeo, camplan, cycletime, post, stocksim
 from .camplan import DRILLING
 
 MAX_VIEW_PTS = 4000
@@ -26,6 +26,7 @@ class CamRun:
         self.plan = self.paths = None
         self.programs, self.reports = {}, {}
         self.sim, self.stock, self.load = {}, {}, {}
+        self.access = []
         self.ai, self.review = None, None
         self.lock = threading.Lock()
         self.started, self.seconds = time.time(), None
@@ -40,6 +41,8 @@ class CamRun:
                 self.ai = {k: v for k, v in self.ai.items() if k != "plan"}
             self.stage = "Generating toolpaths"
             self.paths = camgeo.generate(an, self.plan)
+            self.stage = "Checking hole access"
+            self.access = access.resolve(an, self.plan, self.paths)
             self.stage = "Post-processing and verifying"
             self._post_all(an)
             self.stage = "Simulating stock removal"
@@ -47,7 +50,8 @@ class CamRun:
             if self.opts["ai"] and aistrategy.available():
                 self.stage = "Claude review of the programs"
                 try:
-                    self.review = aistrategy.review(self.plan, self.reports)
+                    self.review = aistrategy.review(self.plan, self.reports, sim=self.sim, load=self.load,
+                                                    access=self.access)
                 except Exception as e:  # noqa: BLE001 - the review is advisory
                     self.review = {"approve": None, "findings": [{"severity": "info", "message": f"Review not available: {e}"}]}
             self.status, self.stage = "done", "Done"
@@ -176,13 +180,14 @@ class CamRun:
                "warnings": sum(r["warnings"] for r in self.reports.values()),
                "time_min": round(sum(r["cycle"]["total_s"] for r in self.reports.values()) / 60, 1),
                "time_min_programmed": round(sum(r["stats"]["time_min"] for r in self.reports.values()), 1),
-               "removed_cm3": round(sum(r["removed_cm3"] for r in self.sim.values()), 1)}
+               "removed_cm3": round(sum(r["removed_cm3"] for r in self.sim.values()), 1),
+               "access_review": len(self.access)}
         return {"status": "done", "opts": self.opts, "seconds": self.seconds, "source": self.plan.source,
                 "machine": self.plan.machine.model_dump(), "warnings": self.plan.warnings, "notes": self.plan.notes,
                 "setups": [{"id": s.id, "name": s.name, "wcs": s.wcs, "tilt_deg": s.tilt_deg, "approach": s.approach,
                             "ops": [o.id for o in s.operations], "report": self.reports.get(s.id),
                             "sim": self.sim.get(s.id)} for s in self.plan.setups],
-                "ops": ops, "totals": tot, "ai": self.ai, "review": self.review,
+                "ops": ops, "totals": tot, "access": self.access, "ai": self.ai, "review": self.review,
                 "ai_available": aistrategy.available()}
 
     def view(self, an) -> dict:
