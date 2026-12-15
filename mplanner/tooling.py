@@ -129,11 +129,15 @@ def _tol_band(tol: str | None) -> float:
     return 2 * nums[0] if tol.startswith("±") else nums[0]
 
 
-def recommend(features, material: Material, machine: str = "standard") -> Plan:
+def recommend(features, material: Material, machine: str = "standard", part_bbox=None, local=None) -> Plan:
     plan = Plan()
     if material is None or material.status != "resolved":
         plan.warnings.append("Material not identified: upload the drawing or pick a material before tooling is proposed.")
         return plan
+    from . import catalog
+    if catalog.MASTER:                       # CERATIZIT master catalogue loaded: size every tool from the geometry
+        from .toolplan import recommend as recommend_master
+        return recommend_master(features, material, catalog.MASTER, part_bbox, machine, local)
     grp, fam1, fam2 = mill_family(material)
     dfam, dalt, dconf = drill_family(material)
     hrc = f"{material.hardness_hrc[0]}–{material.hardness_hrc[1]} HRC" if material.hardness_hrc else "hardness not given"

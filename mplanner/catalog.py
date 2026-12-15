@@ -14,6 +14,7 @@ import re
 
 TF = None   # Toolfinder catalogue (no prices)
 GD = None   # Application Guide engine bundle (sanitised)
+MASTER = None   # CERATIZIT master catalogue (master.build): drills, end mills, neck data, advisor rules
 
 MILL_FAMS = [("silverline", "Silverline"), ("blueline", "Blueline"), ("hcr", "HCR"), ("ccr ti", "CCR TI"),
              ("ccr h", "CCR H"), ("ccr va", "CCR VA"), ("ccr uni", "CCR UNI"), ("ccr alu", "CCR ALU"),
@@ -28,6 +29,11 @@ NO_PICK = ("spot drill", "reamer", "thread mill", "wire edm", "engraving", "tape
 def set_data(toolfinder, guide):
     global TF, GD
     TF, GD = toolfinder, guide
+
+
+def set_master(m):
+    global MASTER
+    MASTER = m
 
 
 def loaded() -> dict:
@@ -215,7 +221,9 @@ def evidence(t: dict, sub: str | None, iso: str | None):
 def pick(t: dict, material) -> dict:
     out = {"article": None, "alternatives": [], "cutting": None, "evidence": None, "note": ""}
     typ = (t.get("type") or "").lower()
-    if TF and not any(k in typ for k in NO_PICK) and t.get("dia"):
+    if t.get("status") in ("standard", "special", "catalogue"):     # sized from the master catalogue already
+        out.update(article=t.get("article"), alternatives=t.get("alternatives", []), note=t.get("note", ""))
+    elif TF and not any(k in typ for k in NO_PICK) and t.get("dia"):
         if "drill" in typ:
             out["article"], out["alternatives"], out["note"] = _pick_drill(t)
         else:
@@ -238,7 +246,9 @@ def enrich(plan: dict, material) -> dict:
         r = pick(t, material)
         t.update(r)
         tags = []
-        if r["article"]:
+        if r["article"] and t.get("status") == "standard":
+            tags.append("Article: CERATIZIT master catalogue")
+        elif r["article"]:
             tags.append("Article: Toolfinder")
         if r["cutting"]:
             tags.append("Cutting data: catalogue")

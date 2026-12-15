@@ -153,3 +153,24 @@ def part_roofed_thru_hole(tmp_path):
     s = cut(box(0, 0, 0, 40, 30, 40), box(-1, 10, 10, 25, 10, 20))
     s = cut(s, cyl((12, -1, 20), (0, 1, 0), 2.5, 12))
     return write_step(s, tmp_path / "roofed.step")
+
+
+@pytest.fixture
+def part_three_step_hole(tmp_path):
+    """Block 30x20 (Y up) x 30 with a concentric hole from the top: Ø10 ↓3, Ø6 ↓8, Ø3 through (20)."""
+    s = cut(box(0, 0, 0, 30, 20, 30), cyl((15, -1, 15), (0, 1, 0), 1.5, 22))
+    s = cut(s, cyl((15, 12, 15), (0, 1, 0), 3.0, 9))
+    s = cut(s, cyl((15, 17, 15), (0, 1, 0), 5.0, 4))
+    return write_step(s, tmp_path / "step3.step")
+
+
+@pytest.fixture
+def part_stepped_holes_x6(tmp_path):
+    """Plate 80x10 (Y up) x 40 with six identical counterbored holes Ø6.6 through / Ø11 ↓6.4 (M6 cap screws)."""
+    s = box(0, 0, 0, 80, 10, 40)
+    for i in range(3):
+        for k in range(2):
+            x, z = 15 + 25 * i, 12 + 16 * k
+            s = cut(s, cyl((x, -1, z), (0, 1, 0), 3.3, 12))
+            s = cut(s, cyl((x, 3.6, z), (0, 1, 0), 5.5, 7))
+    return write_step(s, tmp_path / "cbore6.step")

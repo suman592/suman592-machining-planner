@@ -91,6 +91,12 @@ class ToolShape:
 
 
 # ---------------- part height map ----------------
+def _corners_local(frame, b):
+    c = np.array([[x, y, z] for x in (b[0], b[3]) for y in (b[1], b[4]) for z in (b[2], b[5])])
+    return frame.local(c)
+
+
+
 def stock_grid(an, frame, cell=None) -> Grid:
     b = an.result["bbox"]
     corners = np.array([[x, y, z] for x in (b[0], b[3]) for y in (b[1], b[4]) for z in (b[2], b[5])])

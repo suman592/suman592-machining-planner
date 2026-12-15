@@ -302,6 +302,25 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             raise HTTPException(400, str(e))
         await asyncio.to_thread(data.import_guide, gd)
         return data.status()
+    @app.post("/api/admin/data/master")
+    async def data_master(scd: UploadFile | None = File(None), endmills: UploadFile | None = File(None),
+                          silverline: UploadFile | None = File(None), advisor: UploadFile | None = File(None)):
+        """CERATIZIT master files: SCD drill catalogue, end-mill portfolio, SilverLine catalogue PDF, SC Advisor."""
+        raw = {}
+        for k, f in (("scd", scd), ("endmills", endmills), ("silverline", silverline), ("advisor", advisor)):
+            if f is not None:
+                b = await f.read()
+                if len(b) > 40 * 1024 * 1024:
+                    raise HTTPException(400, f"{f.filename} is larger than 40 MB.")
+                raw[k] = b
+        if not raw:
+            raise HTTPException(400, "Upload at least one master file.")
+        try:
+            await asyncio.to_thread(data.import_master, raw)
+        except Exception as e:  # noqa: BLE001 - a wrong file must give a clear message
+            raise HTTPException(400, f"Could not read the master files: {e}")
+        return data.status()
+
     if (WEB / "vendor").exists():
         app.mount("/static", StaticFiles(directory=WEB), name="static")
 

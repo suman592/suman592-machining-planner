@@ -45,7 +45,7 @@ def test_guide_parse_rejects_other_html():
 
 def test_local_store_roundtrip(tmp_path):
     hub = ctdata.DataHub(ctdata.LocalData(tmp_path))
-    assert hub.status() == {"toolfinder": None, "guide": None}
+    assert hub.status() == {"toolfinder": None, "guide": None, "master": None}
     hub.import_toolfinder(ctdata.parse_toolfinder(DRILL_HTML, ENDMILL_HTML))
     hub.import_guide(ctdata.parse_guide(GUIDE_HTML))
     st = ctdata.DataHub(ctdata.LocalData(tmp_path)).status()

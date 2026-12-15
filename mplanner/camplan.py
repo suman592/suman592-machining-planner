@@ -180,10 +180,12 @@ def ramp_angle(tool: dict) -> tuple[float, str]:
 
 def _tool_ref(i: int, t: dict) -> ToolRef:
     a = t.get("article") or {}
+    reach = max(a.get("apmx") or 0, a.get("lh") or 0, a.get("lu") or 0)
     return ToolRef(t=i, tool_id=t["id"], type=t["type"], dia=float(t.get("dia") or 0), flutes=a.get("z"),
+                   corner_r=float(a.get("re") or 0) if a.get("kind") != "ball" else float(t.get("dia") or 0) / 2,
                    article=a.get("art"), description=a.get("desc"), family=t.get("family") or "",
                    flute_length=a.get("apmx") or a.get("lc"),
-                   stickout=round((a.get("apmx") or a.get("lu") or 0) + 3, 1) or None)
+                   stickout=round(reach + 3, 1) if reach else None)
 
 
 def _cut(params: Params, t: dict, regime: str, machine: MachineProfile, warn: list, op_id: str) -> bool:

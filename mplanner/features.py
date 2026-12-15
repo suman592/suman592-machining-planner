@@ -144,6 +144,11 @@ def _classify_chain(g, rc: RayCaster, callouts: Callouts):
         entry_dir = max(cands, key=lambda v: float(v @ np.array([0.2, 1.0, 0.1]))) if cands else axis
     dims["tilt_deg"] = round(tilt_from_principal(axis), 2)
     dims["l_over_d"] = round(dims["length"] / dia_main, 2)
+    steps = _hole_steps(segs, cones, axis, origin, entry_dir, t0, t1, through)
+    if len(steps) > 1:
+        dims["steps"] = steps
+        dims["reverse_step"] = any(steps[i]["depth"] > steps[i - 1]["depth"] + 0.05 and
+                                   steps[i]["dia"] > steps[i - 1]["dia"] for i in range(1, len(steps)))
     dims["interrupted"] = any((s[2].span_deg or 360) < 359 for s in segs if abs(2 * s[2].radius - dia_main) < 0.01)
     dims["toleranced"] = any(abs(dia_main - t) < 0.006 for t in callouts.toleranced)
     if dims["toleranced"]:
@@ -161,6 +166,35 @@ def _classify_chain(g, rc: RayCaster, callouts: Callouts):
         elif 80 <= inc <= 100:
             dims.setdefault("chamfers", []).append(round(c.rmax - c.rmin, 3))
     return "hole", dims, entry_dir
+
+
+def _hole_steps(segs, cones, axis, origin, entry_dir, t0, t1, through):
+    """Concentric steps measured from the entry: [{dia, depth, flat, bottom}], smallest Ø first.
+
+    depth = distance from the entry face to the bottom of that Ø; flat = a flat (180°) shoulder at the bottom
+    rather than a cone; bottom of the smallest Ø = "through" or "point".
+    """
+    at_hi = float(np.asarray(entry_dir) @ axis) > 0
+    t_entry = t1 if at_hi else t0
+    by = {}
+    for lo, hi, f in segs:
+        d = round(2 * f.radius, 3)
+        key = next((k for k in by if abs(k - d) < 0.05), d)
+        far = (t_entry - lo) if at_hi else (hi - t_entry)
+        near = (t_entry - hi) if at_hi else (lo - t_entry)
+        cur = by.get(key)
+        by[key] = (max(far, cur[0]) if cur else far, min(near, cur[1]) if cur else near)
+    out = []
+    for d in sorted(by):
+        far, _near = by[d]
+        bottom_t = t_entry - far if at_hi else t_entry + far
+        cone_at = any(min(abs(c_lo - bottom_t), abs(c_hi - bottom_t)) < 0.05
+                      for c_lo, c_hi in (_seg_t(c, axis, origin) for c in cones))
+        out.append({"dia": d, "depth": round(far, 3), "flat": not cone_at})
+    if out:
+        out[0]["bottom"] = "through" if through else "point"
+        out[0]["flat"] = False
+    return out
 
 
 def _cbore_floor_depth(g, axis, origin, at_hi, b_lo, b_hi, span_hi, span_lo):

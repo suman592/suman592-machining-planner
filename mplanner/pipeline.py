@@ -43,8 +43,39 @@ def choose_material(drawing_material: Material, subgroup: str | None, hardness) 
     return drawing_material
 
 
-def tooling_block(features, setups_edm_material: Material, machine="standard"):
-    plan = recommend(features, setups_edm_material, machine)
+def local_depth_fn(faces, bbox):
+    """f -> (local top, feature bottom, feature top) along f.approach, from the part height map in that direction:
+    the reach a tool needs is the depth below the highest material around the feature, not below the part's bbox."""
+    from types import SimpleNamespace
+
+    from .camgeo import make_frame
+    from .stocksim import _corners_local, part_heightfield, stock_grid
+
+    shim = SimpleNamespace(faces=faces, result={"bbox": list(bbox)}, shape=None)
+    cache = {}
+
+    def fn(f):
+        key = tuple(round(float(x), 4) for x in f.approach)
+        if key not in cache:
+            fr = make_frame(list(key), list(bbox))
+            g0 = stock_grid(shim, fr)
+            cache[key] = (fr, *part_heightfield(shim, fr, cell=max(g0.cell, 0.4)))
+        fr, g, H = cache[key]
+        L = _corners_local(fr, f.dims["bbox"])
+        m = 2.0
+        i0, i1 = max(0, int((L[:, 0].min() - m - g.x0) / g.cell)), min(g.nx, int((L[:, 0].max() + m - g.x0) / g.cell) + 1)
+        j0, j1 = max(0, int((L[:, 1].min() - m - g.y0) / g.cell)), min(g.ny, int((L[:, 1].max() + m - g.y0) / g.cell) + 1)
+        zlo, zhi = float(L[:, 2].min()), float(L[:, 2].max())
+        sub = H[j0:j1, i0:i1]
+        top = max(float(sub.max()) if sub.size else zhi, zhi)
+        return top, zlo, zhi
+
+    return fn
+
+
+def tooling_block(features, setups_edm_material: Material, machine="standard", bbox=None, faces=None):
+    local = local_depth_fn(faces, bbox) if faces is not None and bbox is not None else None
+    plan = recommend(features, setups_edm_material, machine, part_bbox=bbox, local=local)
     edm = {s.feature_id for s in plan.steps if s.action == "Wire EDM"}
     setups = plan_setups(features, frozenset(edm))
     return plan, setups
@@ -77,7 +108,7 @@ def analyze(model_bytes: bytes, filename: str, drawing_bytes: bytes | None = Non
     say("Recognising features", 45)
     features = analyze_features(shape, callouts, faces)
     say("Planning setups and tools", 70)
-    plan, setups = tooling_block(features, material, machine)
+    plan, setups = tooling_block(features, material, machine, bb, faces)
     say("Building 3D view", 85)
     owner = {}
     for f in features:
@@ -106,7 +137,7 @@ def analyze(model_bytes: bytes, filename: str, drawing_bytes: bytes | None = Non
 
 def retool(analysis: Analysis, material: Material, machine: str = "standard") -> Analysis:
     """Re-run tooling with another material without re-reading the geometry."""
-    plan, setups = tooling_block(analysis.features, material, machine)
+    plan, setups = tooling_block(analysis.features, material, machine, analysis.result.get("bbox"), analysis.faces)
     analysis.result["material"] = material.to_dict()
     analysis.result["plan"] = catalog.enrich(plan.to_dict(), material)
     analysis.result["dynamic"] = dynamic_options(analysis.features, material, plan)
