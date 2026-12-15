@@ -83,9 +83,12 @@ def test_admin_upload_master_and_status(tmp_path, monkeypatch):
     st = r.json()["master"]
     assert st["drills"] == 15 and st["endmills"] == 13
     assert catalog.MASTER and len(catalog.TF["drills"]) == 15
-    # a second upload with one file keeps the others
+    # a second upload with one file keeps the others, and earlier cached plans are not served again
+    app.state.store.by_key["old-model-hash"] = "job"
     r = c.post("/api/admin/data/master", files={"advisor": ("adv.xlsx", advisor_xlsx())})
+    assert "old-model-hash" not in app.state.store.by_key
     assert r.json()["master"]["drills"] == 15
     assert c.post("/api/admin/data/master", files={"scd": ("x.xlsx", b"not a workbook")}).status_code == 400
     catalog.set_data(None, None)
     catalog.set_master(None)
+

@@ -293,6 +293,7 @@ def create_app(store: JobStore | None = None) -> FastAPI:
         except Exception as e:  # noqa: BLE001
             raise HTTPException(502, f"Could not read the Toolfinder site: {e}")
         await asyncio.to_thread(data.import_toolfinder, tf)
+        store.by_key.clear()   # new data: re-analyse uploads instead of serving cached plans
         return data.status()
 
     @app.post("/api/admin/data/guide")
@@ -305,6 +306,7 @@ def create_app(store: JobStore | None = None) -> FastAPI:
         except ValueError as e:
             raise HTTPException(400, str(e))
         await asyncio.to_thread(data.import_guide, gd)
+        store.by_key.clear()
         return data.status()
     @app.post("/api/admin/data/master")
     async def data_master(scd: UploadFile | None = File(None), endmills: UploadFile | None = File(None),
@@ -323,6 +325,7 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             await asyncio.to_thread(data.import_master, raw)
         except Exception as e:  # noqa: BLE001 - a wrong file must give a clear message
             raise HTTPException(400, f"Could not read the master files: {e}")
+        store.by_key.clear()
         return data.status()
 
     if (WEB / "vendor").exists():
