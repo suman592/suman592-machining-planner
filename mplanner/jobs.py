@@ -26,6 +26,9 @@ class Job:
     created: float = field(default_factory=time.time)
     corrections: list = field(default_factory=list)
     cam: object = None  # camrun.CamRun (memory only)
+    parent: str | None = None                      # assembly part: the assembly's job id
+    children: dict = field(default_factory=dict)   # assembly: cid -> Job of that part
+    order: list | None = None                      # assembly: machining sequence of components
 
     def public(self, with_result=True):
         d = {"id": self.id, "file": self.filename, "status": self.status, "stage": self.stage, "pct": self.pct,
@@ -33,8 +36,28 @@ class Job:
         if with_result and self.analysis is not None:
             r = dict(self.analysis.result)
             r["corrections"] = self.corrections
+            if self.parent:
+                r["assembly_of"] = {"job": self.parent, **r.get("component", {})}
+            if "assembly" in r:
+                r["assembly"] = self.assembly_view()
             d["result"] = r
         return d
+
+    def assembly_view(self) -> dict:
+        """The assembly block with each part's job id and the combined plan from the parts' current plans."""
+        from .assembly import combine
+        asm = dict(self.analysis.result["assembly"])
+        asm["components"] = [{**c, "job": self.children[c["cid"]].id if c["cid"] in self.children else None}
+                             for c in asm["components"]]
+        asm["combined"] = combine(asm, {cid: j.analysis for cid, j in self.children.items()}, self.order)
+        return asm
+
+    def adopt(self, cid: str, analysis) -> "Job":
+        """Register a planned assembly part as its own job, so every per-part endpoint works on it."""
+        child = Job(id=f"{self.id}-{cid.lower()}", key=f"{self.key}:{cid}", filename=analysis.result["file"],
+                    status="done", stage="Done", pct=100, analysis=analysis, parent=self.id)
+        self.children[cid] = child
+        return child
 
 
 class JobStore:
@@ -53,9 +76,11 @@ class JobStore:
 
     def _evict(self):
         now = time.time()
-        for jid in [j.id for j in self.jobs.values() if now - j.created > TTL_SECONDS]:
+        for jid in [j.id for j in self.jobs.values() if now - j.created > TTL_SECONDS and not j.parent]:
             j = self.jobs.pop(jid)
             self.by_key.pop(j.key, None)
+            for c in j.children.values():
+                self.jobs.pop(c.id, None)
 
     def submit(self, model: bytes, filename: str, drawing: bytes | None = None, subgroup=None, hardness=None,
                machine="standard") -> tuple[Job, bool]:
@@ -73,7 +98,11 @@ class JobStore:
         def run():
             job.status = "running"
             try:
-                job.analysis = analyze(model, filename, drawing, subgroup, hardness, machine, progress)
+                a = analyze(model, filename, drawing, subgroup, hardness, machine, progress)
+                for cid, ca in a.components.items():
+                    child = job.adopt(cid, ca)
+                    self.jobs[child.id] = child
+                job.analysis = a
                 job.status, job.stage, job.pct = "done", "Done", 100
             except ValueError as e:
                 job.status, job.error = "error", str(e)

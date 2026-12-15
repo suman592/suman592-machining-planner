@@ -13,7 +13,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import ctdata
 from . import licensing as lic
@@ -26,6 +26,10 @@ from .pipeline import ALLOWED, MAX_BYTES, retool
 
 WEB = pathlib.Path(__file__).resolve().parent.parent / "web"
 DATA_DIR = pathlib.Path(os.environ.get("MPLANNER_DATA", "/tmp/mplanner"))
+
+
+class AssemblyOrder(BaseModel):
+    order: list[str] = Field(..., max_length=500)
 
 
 class MaterialChoice(BaseModel):
@@ -336,6 +340,11 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             raise HTTPException(409, "The analysis has not finished.")
         return j
 
+    def part_only(j):
+        if j.analysis is not None and j.analysis.parts:
+            raise HTTPException(400, "This is an assembly: open one of its parts to program it.")
+        return j
+
     app.state.last_beat = time.time()
 
     @app.get("/healthz")
@@ -418,6 +427,12 @@ def create_app(store: JobStore | None = None) -> FastAPI:
     def excel(job_id: str, request: Request):
         j = done_or_409(job_id)
         name = pathlib.Path(j.filename).stem + " Machining Plan.xlsx"
+        if j.analysis.parts:
+            from .excel import build_assembly_workbook
+            return Response(build_assembly_workbook(j.public()["result"], {cid: c.analysis.result for cid, c in
+                                                                           j.children.items()}, stamp(request)),
+                            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers=attachment(pathlib.Path(j.filename).stem + " Assembly Plan.xlsx"))
         cam = j.cam.summary() if j.cam is not None and j.cam.status == "done" else None
         return Response(build_workbook(j.analysis.result, licensed_to=stamp(request), cam=cam),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -441,7 +456,7 @@ def create_app(store: JobStore | None = None) -> FastAPI:
 
     @app.post("/api/jobs/{job_id}/cam")
     async def cam_start(job_id: str, body: CamRequest, request: Request):
-        j = done_or_409(job_id)
+        j = part_only(done_or_409(job_id))
         if j.analysis.shape is None:
             raise HTTPException(409, "This analysis came from the cache without its model: upload the file again.")
         if body.machine not in _machines():
@@ -524,6 +539,43 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             raise HTTPException(400, "Unknown material subgroup.")
         retool(j.analysis, m, choice.machine)
         return j.public()
+
+    # ---------- assemblies ----------
+    @app.get("/api/jobs/{job_id}/assembly")
+    def assembly_get(job_id: str):
+        j = done_or_409(job_id)
+        if not j.analysis.parts:
+            raise HTTPException(400, "This model is a single part, not an assembly.")
+        return j.assembly_view()
+
+    @app.post("/api/jobs/{job_id}/components/{cid}/plan")
+    def component_plan(job_id: str, cid: str):
+        j = done_or_409(job_id)
+        if not j.analysis.parts:
+            raise HTTPException(400, "This model is a single part, not an assembly.")
+        cid = cid.upper()
+        if cid not in j.children:
+            from .pipeline import analyze_component
+            try:
+                a = analyze_component(j.analysis, cid)
+            except ValueError as e:
+                raise HTTPException(404, str(e))
+            child = j.adopt(cid, a)
+            store.jobs[child.id] = child
+        return {"job_id": j.children[cid].id, "assembly": j.assembly_view()}
+
+    @app.put("/api/jobs/{job_id}/assembly/order")
+    def assembly_order(job_id: str, body: AssemblyOrder):
+        j = done_or_409(job_id)
+        if not j.analysis.parts:
+            raise HTTPException(400, "This model is a single part, not an assembly.")
+        from .assembly import combine
+        try:
+            combine(j.analysis.result["assembly"], {}, body.order)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        j.order = list(body.order)
+        return j.assembly_view()
 
     @app.post("/api/jobs/{job_id}/corrections")
     def correct(job_id: str, c: Correction):

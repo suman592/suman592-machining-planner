@@ -27,6 +27,9 @@ Upload a 3D model (STEP / STP / IGES) and, optionally, its drawing PDF. The app 
   - **3D finishing** of freeform faces with OpenCAMLib drop-cutter raster, plus a Z-level (waterline) pass where the surface is steep (gouge-free against the whole part; needs Python 3.11, see `docs/licenses/THIRD_PARTY_NOTICES.md`).
   - **Hole access**: through holes under an overhang are moved to a setup on the other side; holes that cannot be reached from any side are listed for an access decision (sequence, angled head, special tool, design change).
   - **Fusion script**: a Python script that rebuilds the setups (same WCS), CERATIZIT tools and operations in Autodesk Fusion CAM (needs a licence that allows commercial use).
+- **Tool sizing from the master catalogue** (owner's Data page → *Master catalogue*: SCD drill catalogue, end-mill portfolio, SilverLine PDF, SC Advisor workbook; prices dropped). Each tool is sized from the feature's cutting contact: drill Ø and usable length (LU ≥ depth + point + break-through, IK above 3×D), end-mill Ø window, APMX ≥ contact length (or step-down passes) and reach/neck from the local part height. The item code and description come from the best family for the ISO group and operation (SC Advisor matrix). When no standard article fits, the tool is marked **Special** with the dimensions to quote (Ø, LU/APMX, reach, neck Ø, RE, point/shoulders).
+- **Stepped / concentric holes**: the smallest Ø is drilled first, then the larger steps inside out (drill, plunge counterbore, or helical hole milling). A **special step drill** is proposed when the steps call for one (or as an option for a series of identical stepped holes), with each step's Ø, length from the entry and shoulder form.
+- **Assemblies**: a multi-part STEP is split into its components (names from the product structure; identical parts grouped with a quantity; ISO/DIN standard parts flagged as purchased). The viewer shows a clean **exploded view** (each part leaves along the direction it can come out, stacked so nothing overlaps); pick a part to open its own plan (operations, tooling, CAM). The **Assembly** tab sets the machining sequence and shows the combined plan with one consolidated tool list; the assembly Excel has the components, the full sequence and the consolidated tools.
 - **3D planner**: click an operation, tool or feature to highlight its faces; hover any face for its real dimension; 360° view, x-ray, colour map and section planes.
 - **Exports**: Excel workbook (feature register, operation plan, tool list, surface dimensions, cutting-data sheet) and a single-file offline HTML planner.
 
@@ -69,7 +72,7 @@ pytest -q -m golden           # real-part checks; files live in tests/golden/pri
 
 ## MCP
 
-The same engine is exposed as an MCP server at `/mcp` (streamable HTTP). It is off until the `MCP_TOKEN` secret is set; clients send `Authorization: Bearer <token>`. Tools: `analyze_part`, `get_features`, `get_operation_plan`, `get_tool_plan`, `explain_recommendation`, `add_correction`, `export_links`.
+The same engine is exposed as an MCP server at `/mcp` (streamable HTTP). It is off until the `MCP_TOKEN` secret is set; clients send `Authorization: Bearer <token>`. Tools: `analyze_part`, `get_assembly_plan`, `get_features`, `get_operation_plan`, `get_tool_plan`, `explain_recommendation`, `add_correction`, `export_links`.
 
 ## Deployment
 

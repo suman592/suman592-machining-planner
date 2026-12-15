@@ -5,6 +5,8 @@ const OFF = !!window.__MPLAN__;
 let JOB = null, R = null, FEAT = {}, TOOL = {}, SETUP = {}, DYN = {}, DYNF = {}, MESH = null;
 let tab = 'ops', sel = null, pinned = null, sim = null;
 let CAMLOAD = null, camColor = 'type', stockMesh = null, stockSid = null;
+let ASM = null, ASMJOB = null, EXPL = 0, ORIG = null, explAnim = null;   // assembly: block, assembly job id, explode 0..1
+const ASM_COL = ['#c9ced4', '#4f9de0', '#f39200', '#5cb85c', '#d9534f', '#9c6ade', '#26c6da', '#ffca28', '#8d6e63', '#ec407a', '#7cb342', '#78909c'];
 
 /* ---------------- upload ---------------- */
 async function loadMaterials() {
@@ -72,13 +74,26 @@ function index(result) {
 }
 function show(result, buf) {
   index(result); CAM = null; CAMP = null; CAMLOAD = null; if (stockMesh) hideStock(); drawPaths([]);
+  sel = null; pinned = null; $('#card').hidden = true;
   $('#upload').hidden = true; $('#app').classList.add('on');
-  $('#partMeta').textContent = `${R.file} · ${R.size.map(v => v.toFixed(2)).join(' × ')} mm · ${R.features.length} features · ${R.seconds}s`;
+  const isAsm = !!R.assembly, ofAsm = !!R.assembly_of;
+  ASM = isAsm ? R.assembly : (ofAsm ? ASM : null); ASMJOB = isAsm ? JOB : (ofAsm ? R.assembly_of.job : null);
+  $('#tabAsm').hidden = !(isAsm || ofAsm); $('#asmBar').hidden = !(isAsm || ofAsm);
+  document.querySelectorAll('.tabs button:not(#tabAsm)').forEach(b => b.hidden = isAsm);
+  $('#asmCtl').hidden = $('#bAsmTog').hidden = !isAsm; $('#bAsmBack').hidden = !ofAsm || OFF;
+  $('#partMeta').textContent = isAsm
+    ? `${R.file} · assembly · ${R.assembly.instances.length} parts (${R.assembly.components.length} different) · ${R.size.map(v => v.toFixed(1)).join(' × ')} mm · ${R.seconds}s`
+    : `${ofAsm ? R.assembly_of.name + ' (' + R.assembly_of.qty + ' off) · ' : ''}${R.file} · ${R.size.map(v => v.toFixed(2)).join(' × ')} mm · ${R.features.length} features · ${R.seconds}s`;
   badge();
   if (!OFF) { $('#bXls').hidden = $('#bOff').hidden = $('#bNew').hidden = false; }
+  if (isAsm && tab !== 'asm') setTab('asm');
+  if (!isAsm && !ofAsm && tab === 'asm') setTab('ops');
+  if (ofAsm && !OFF) fetch(`/api/jobs/${ASMJOB}/assembly`).then(r => r.ok ? r.json() : null).then(a => { if (a) { ASM = a; if (tab === 'asm') renderList(); } }).catch(() => {});
   buildScene(decode(buf));
   renderList();
+  if (isAsm) { EXPL = 0; $('#explode').value = 0; animateExplode(1); }
 }
+function setTab(t) { tab = t; document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === t)); }
 function badge() {
   const m = R.material, b = $('#matBadge');
   b.hidden = false;
@@ -103,14 +118,17 @@ function renderList() {
       }));
     });
   } else if (tab === 'cam') {
+    if (R.assembly) { $('#list').innerHTML = '<p class="note" style="padding:10px">CAM is programmed per part. Pick a part in the Assembly tab and open it.</p>'; return; }
     $('#list').innerHTML = camPanel(); camBind(); return;
+  } else if (tab === 'asm') {
+    $('#list').innerHTML = asmPanel(q); return;
   } else if (tab === 'dyn') {
     const ds = R.dynamic || [];
     if (!ds.length) h += `<p class="note" style="padding:10px">${R.material.status !== 'resolved' ? 'Pick the material first: dynamic milling options need it.' : 'No slot, cavity or shoulder here is deep enough (≥ 1×D) for dynamic milling to pay off. Conventional roughing is the better choice.'}</p>`;
     else h += `<p class="note" style="padding:8px 10px">Trochoidal / dynamic roughing as an alternative to the conventional step. Click an area to compare.</p>`;
     ds.forEach(o => h += row('d:' + o.id, o.id, o.label, `${o.tool.family.split(' (')[0]} Ø${o.tool.dia} · ${o.tool.cutting_length.split(' ')[0]} · ae ${o.strategy.ae_pct}%`, '#7c4dff'));
   } else if (tab === 'tools') {
-    R.plan.tools.forEach(t => h += row('t:' + t.id, t.id, `${t.type}${t.dia ? ' Ø' + t.dia : ''}`, `${t.article ? t.article.art + ' · ' : ''}${t.family} · ${t.reach}${t.cutting ? ' · Vc ' + t.cutting.vc : ''}`));
+    R.plan.tools.forEach(t => h += row('t:' + t.id, t.id, `${t.type}${t.dia ? ' Ø' + t.dia : ''}${t.status === 'special' ? ' · SPECIAL' : ''}`, `${t.article ? t.article.art + ' · ' : ''}${t.status === 'special' && t.special_text ? t.special_text : t.family + ' · ' + t.reach}${t.cutting ? ' · Vc ' + t.cutting.vc : ''}`));
   } else {
     KIND_ORDER.forEach(k => {
       const fs = R.features.filter(f => f.kind === k); if (!fs.length) return;
@@ -120,11 +138,101 @@ function renderList() {
   }
   $('#list').innerHTML = h || '<p class="note" style="padding:10px">No match.</p>';
 }
-document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
-  tab = b.dataset.tab; document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x === b)); renderList();
-}));
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => { setTab(b.dataset.tab); renderList(); }));
 $('#q').addEventListener('input', renderList);
-$('#list').addEventListener('click', e => { const b = e.target.closest('.item'); if (b) select(b.dataset.key, true); });
+$('#list').addEventListener('click', e => {
+  const m = e.target.closest('[data-mv]'); if (m) return moveComp(m.dataset.cid, +m.dataset.mv);
+  const o = e.target.closest('[data-open]'); if (o) return openComp(o.dataset.open);
+  const b = e.target.closest('.item'); if (b) select(b.dataset.key, true);
+});
+
+/* ---------------- assembly ---------------- */
+const compById = cid => ASM ? ASM.components.find(c => c.cid === cid) : null;
+const compCol = cid => ASM_COL[(ASM ? ASM.components.findIndex(c => c.cid === cid) : 0) % ASM_COL.length];
+function asmPanel(q) {
+  if (!ASM) return '<p class="note" style="padding:10px">Loading the assembly…</p>';
+  const cb = ASM.combined, sm = cb.summary, here = R.assembly_of ? R.assembly_of.cid : null;
+  let h = `<div class="asmsum"><div><b>${sm.components}</b> different parts · <b>${sm.parts_total}</b> pieces · ${sm.planned} planned · ${sm.purchased} purchased</div>
+    <div>${sm.distinct_tools} distinct tools across the assembly${sm.specials ? ` · <b style="color:var(--red)">${sm.specials} special</b>` : ''} · ${sm.operations} operations (× qty)</div>
+    ${cb.warnings.length ? `<div class="note">${cb.warnings.map(esc).join('<br>')}</div>` : ''}
+    <div class="note">Machining sequence: move parts up or down; the Excel export follows this order. Click a part to see it; open it to plan its operations and tooling.</div></div>`;
+  h += '<div class="grp">Sequence</div>';
+  cb.sequence.forEach((s, k) => {
+    if (q && !(s.name + s.cid).toLowerCase().includes(q)) return;
+    const c = compById(s.cid) || {};
+    const st = s.status === 'planned' ? `${s.setups} setup(s) · ${s.ops} operations · ${s.tools.length} tools${s.specials ? ` · ${s.specials} special` : ''}${s.material ? ' · ' + s.material : ''}`
+      : s.status === 'purchased' ? 'Purchased standard part – not machined' : 'Not planned yet';
+    h += `<div class="asmrow"><button class="item${sel === 'a:' + s.cid || here === s.cid ? ' on' : ''}" data-key="a:${esc(s.cid)}"><span class="id">${s.seq}</span><span class="t"><span class="sw" style="background:${compCol(s.cid)}"></span>${esc(s.name)}${s.qty > 1 ? ` × ${s.qty}` : ''}${here === s.cid ? ' <span class="tag">open</span>' : ''}</span><span class="s">${esc(st)}</span></button>
+      <span class="mv"><button data-mv="-1" data-cid="${esc(s.cid)}" aria-label="Earlier" ${k === 0 ? 'disabled' : ''}>▲</button><button data-mv="1" data-cid="${esc(s.cid)}" aria-label="Later" ${k === cb.sequence.length - 1 ? 'disabled' : ''}>▼</button></span></div>`;
+  });
+  h += `<div class="grp">Consolidated tools (${cb.tools.length})</div>`;
+  cb.tools.forEach(t => {
+    const txt = `${t.type}${t.dia ? ' Ø' + t.dia : ''}`;
+    if (q && !(txt + (t.article ? t.article.art : '') + t.family).toLowerCase().includes(q)) return;
+    h += `<button class="item${sel === 'at:' + t.id ? ' on' : ''}" data-key="at:${esc(t.id)}"><span class="id">${esc(t.id)}</span><span class="t">${esc(txt)}${t.status === 'special' ? '<span class="tag sp">Special</span>' : ''}</span><span class="s">${t.article ? esc(t.article.art) + ' · ' : ''}${esc(t.family || '')} · ${t.used_by.map(u => esc(u.name)).join(', ')}</span></button>`;
+  });
+  return h;
+}
+async function moveComp(cid, d) {
+  const o = ASM.combined.order.slice(), i = o.indexOf(cid), j = i + d; if (i < 0 || j < 0 || j >= o.length) return;
+  [o[i], o[j]] = [o[j], o[i]];
+  if (OFF) return;
+  const r = await fetch(`/api/jobs/${ASMJOB}/assembly/order`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({order: o})});
+  if (r.ok) { ASM = await r.json(); if (R.assembly) R.assembly = ASM; renderList(); } else toast('Could not change the order.', true);
+}
+async function openComp(cid) {
+  if (OFF) return toast('Open the online planner to plan individual parts.', true);
+  const c = compById(cid); if (!c) return;
+  let jid = c.job;
+  if (!jid) {
+    toast(`Planning ${c.name}…`);
+    const r = await fetch(`/api/jobs/${ASMJOB}/components/${cid}/plan`, {method: 'POST'});
+    if (!r.ok) return toast('Could not plan this part.', true);
+    const j = await r.json(); ASM = j.assembly; jid = j.job_id;
+  }
+  setTab('ops'); await openJob(jid);
+}
+function asmCard(cid) {
+  const c = compById(cid), s = ASM.combined.sequence.find(x => x.cid === cid);
+  if (!c) return '';
+  const here = R.assembly_of && R.assembly_of.cid === cid;
+  const act = here ? '<div class="note">This part is open: its operations and tools are in the other tabs.</div>'
+    : `<button class="hbtn primary" data-open="${esc(cid)}" style="margin-top:8px">${c.job ? 'Open this part – operations & tooling' : (c.status === 'purchased' ? 'Plan it anyway (machined in-house)' : 'Plan this part')}</button>`;
+  return `<h2><span class="k">${esc(cid)}</span>${esc(c.name)}</h2><div class="sub">${c.qty} off · ${esc(c.status)}${s ? ' · sequence ' + s.seq : ''}</div>
+    <dl><dt>Size</dt><dd>${c.size.map(v => (+v).toFixed(2)).join(' × ')} mm</dd><dt>Volume</dt><dd>${c.volume_cm3} cm³</dd>
+    ${c.reason ? `<dt>Why</dt><dd>${esc(c.reason)}</dd>` : ''}
+    ${s && s.status === 'planned' ? `<dt>Plan</dt><dd>${s.features} features · ${s.setups} setup(s) · ${s.ops} operations · ${s.tools.length} tools${s.specials ? ` · <b style="color:var(--red)">${s.specials} special</b>` : ''}</dd>` : ''}</dl>${act}`;
+}
+function atCard(id) {
+  const t = ASM.combined.tools.find(x => x.id === id); if (!t) return '';
+  return `<h2><span class="k">${esc(id)}</span>${esc(t.type)}${t.dia ? ' Ø' + esc(t.dia) : ''}${t.status === 'special' ? '<span class="tag sp">Special</span>' : t.status === 'standard' ? '<span class="tag std">Standard</span>' : ''}</h2><div class="sub">${esc(t.family || '')}</div>
+    <dl>${artBlock(t.article, '', null)}${t.requirement_text ? `<dt>Sized for</dt><dd>${esc(t.requirement_text)}</dd>` : ''}${t.special_text ? `<dt>Special spec</dt><dd><b>${esc(t.special_text)}</b></dd>` : ''}
+    <dt>Used by</dt><dd class="chips">${t.used_by.map(u => chip('a:' + u.cid, `${u.name} (${u.tool_id})`)).join('')}</dd></dl>`;
+}
+function instOf(cid) { return ASM && R.assembly ? R.assembly.instances.filter(i => i.cid === cid) : []; }
+function applyExplode(t) {
+  if (!R.assembly || !G) return;
+  EXPL = t; const p = G.attributes.position.array, e = edges.geometry.attributes.position.array;
+  R.assembly.instances.forEach(i => {
+    const [ox, oy, oz] = i.offset.map(v => v * t);
+    for (let v = i.verts[0]; v < i.verts[1]; v++) { p[v * 3] = ORIG.p[v * 3] + ox; p[v * 3 + 1] = ORIG.p[v * 3 + 1] + oy; p[v * 3 + 2] = ORIG.p[v * 3 + 2] + oz; }
+    for (let k = i.edges[0] * 2; k < i.edges[1] * 2; k++) { e[k * 3] = ORIG.e[k * 3] + ox; e[k * 3 + 1] = ORIG.e[k * 3 + 1] + oy; e[k * 3 + 2] = ORIG.e[k * 3 + 2] + oz; }
+  });
+  G.attributes.position.needsUpdate = true; edges.geometry.attributes.position.needsUpdate = true;
+  G.computeBoundingSphere(); G.computeBoundingBox(); [hl, hov].forEach(m => m.geometry.computeBoundingSphere()); edges.geometry.computeBoundingSphere();
+  BOX = G.boundingBox.clone(); BOX.getCenter(CEN);
+  $('#explode').value = Math.round(t * 100); $('#bAsmTog').textContent = t > 0.5 ? 'Show assembled' : 'Show exploded';
+}
+function animateExplode(to) { explAnim = {from: EXPL, to, t: performance.now()}; }
+function explStep(now) {
+  if (!explAnim) return;
+  const u = Math.min(1, (now - explAnim.t) / 900), e = u < .5 ? 2 * u * u : 1 - ((-2 * u + 2) ** 2) / 2;
+  applyExplode(explAnim.from + (explAnim.to - explAnim.from) * e);
+  if (u >= 1) { explAnim = null; view(null, selFaces()); }
+}
+$('#explode').addEventListener('input', e => { explAnim = null; applyExplode(+e.target.value / 100); });
+$('#bAsmTog').addEventListener('click', () => animateExplode((explAnim ? explAnim.to : EXPL) > 0.5 ? 0 : 1));
+$('#bAsmBack').addEventListener('click', () => { if (ASMJOB) { setTab('asm'); openJob(ASMJOB); } });
 
 /* ---------------- card ---------------- */
 function artBlock(a, note, alts) {
@@ -151,6 +259,10 @@ function dimsTable(d) {
 function showCard(key) {
   const [ty, id] = key.split(':'); let h = '';
   if (ty === 'c') return camCard(id);
+  if (ty === 'a' || ty === 'at') {
+    $('#card').innerHTML = `<button class="x" aria-label="Close">×</button>${ty === 'a' ? asmCard(id) : atCard(id)}`;
+    $('#card').hidden = false; return;
+  }
   if (ty === 'f') {
     const f = FEAT[id], st = R.setups.find(s => s.feature_ids.includes(id));
     const steps = stepsOf(id);
@@ -162,8 +274,8 @@ function showCard(key) {
       ${OFF ? '' : `<form class="fix" id="fix"><select id="fixField"><option value="label">Name</option><option value="kind">Feature type</option><option value="tool">Tool</option><option value="note">Note</option></select><input id="fixVal" placeholder="Correction"><button class="hbtn">Save</button></form>`}`;
   } else if (ty === 't') {
     const t = TOOL[id];
-    h = `<h2><span class="k">${esc(id)}</span>${esc(t.type)}${t.dia ? ' Ø' + esc(t.dia) : ''}</h2><div class="sub">${esc(t.family)}</div>
-      <dl>${artBlock(t.article, t.note, t.alternatives)}${cutBlock(t.cutting)}${evBlock(t.evidence)}
+    h = `<h2><span class="k">${esc(id)}</span>${esc(t.type)}${t.dia ? ' Ø' + esc(t.dia) : ''}${t.status === 'special' ? '<span class="tag sp">Special</span>' : t.status === 'standard' ? '<span class="tag std">Standard</span>' : ''}</h2><div class="sub">${esc(t.family)}</div>
+      <dl>${artBlock(t.article, t.note, t.alternatives)}${t.requirement_text ? `<dt>Sized for</dt><dd>${esc(t.requirement_text)}</dd>` : ''}${t.special_text ? `<dt>Special spec</dt><dd><b>${esc(t.special_text)}</b><br><span class="note">Not in the standard catalogue: request a special with these dimensions.</span></dd>` : ''}${cutBlock(t.cutting)}${evBlock(t.evidence)}
       <dt>Reach</dt><dd>${esc(t.reach)}</dd><dt>Why</dt><dd>${esc(t.reason)}</dd><dt>Alternative</dt><dd>${esc(t.alternative)}</dd>
       <dt>Confidence</dt><dd>${esc(t.confidence)}</dd><dt>Cuts</dt><dd class="chips">${t.features.map(f => chip('f:' + f, f + ' ' + (FEAT[f] ? FEAT[f].label : ''))).join('')}</dd></dl>`;
   } else if (ty === 'd') {
@@ -198,6 +310,7 @@ function showCard(key) {
 }
 $('#card').addEventListener('click', e => {
   if (e.target.closest('.x')) return clearSel();
+  const o = e.target.closest('[data-open]'); if (o) return openComp(o.dataset.open);
   const b = e.target.closest('[data-key]'); if (b && !b.closest('.item')) select(b.dataset.key, true);
 });
 
@@ -242,6 +355,8 @@ function buildScene(M) {
   const eg = new THREE.BufferGeometry(); eg.setAttribute('position', new THREE.BufferAttribute(M.edges, 3));
   edges = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({color: 0x0b0d0f, transparent: true, opacity: .55}));
   root.add(cap, base, hl, hov, edges);
+  ORIG = R.assembly ? {p: Float32Array.from(M.pos), e: Float32Array.from(M.edges)} : null;
+  if (R.assembly) { G.attributes.position.setUsage(THREE.DynamicDrawUsage); eg.attributes.position.setUsage(THREE.DynamicDrawUsage); }
   G.computeBoundingBox(); BOX = G.boundingBox.clone(); BOX.getCenter(CEN);
   const sz = BOX.getSize(new THREE.Vector3());
   const grid = new THREE.GridHelper(Math.max(sz.x, sz.z) * 2.2, 24, 0x3b4248, 0x2d3338); grid.position.set(CEN.x, BOX.min.y - .05, CEN.z); root.add(grid);
@@ -253,8 +368,8 @@ function paint() {
   const col = G.attributes.color.array, selF = selFaces();
   for (let f = 0; f < faceVerts.length; f++) {
     const [lo, hi] = faceVerts[f]; if (hi < 0) continue;
-    const fe = featureOfFace(f);
-    const c = colourMap && fe ? new THREE.Color(KIND_COL[fe.kind] || '#aeb6bf') : steel;
+    const fe = featureOfFace(f), ci = R.faces[f] && R.faces[f].c;
+    const c = ci ? new THREE.Color(compCol(ci)) : colourMap && fe ? new THREE.Color(KIND_COL[fe.kind] || '#aeb6bf') : steel;
     for (let v = lo; v <= hi; v++) { col[v * 3] = c.r; col[v * 3 + 1] = c.g; col[v * 3 + 2] = c.b; }
   }
   G.attributes.color.needsUpdate = true;
@@ -277,9 +392,15 @@ function selFeatures() {
   if (ty === 't') return TOOL[id] ? TOOL[id].features : [];
   if (ty === 'd') return DYN[id] ? DYN[id].feature_ids : [];
   if (ty === 'c') { const o = camOp(id); return o ? o.feature_ids : []; }
+  if (ty === 'a' || ty === 'at') return [];
   return SETUP[id] ? SETUP[id].feature_ids : [];
 }
-function selFaces() { const s = new Set(); selFeatures().forEach(id => (FEAT[id] ? FEAT[id].face_ids : []).forEach(f => s.add(f))); return s; }
+function selFaces() {
+  const s = new Set();
+  if (sel && sel.startsWith('a:')) { instOf(sel.slice(2)).forEach(i => { for (let f = i.faces[0]; f < i.faces[1]; f++) s.add(f); }); return s; }
+  if (sel && sel.startsWith('at:') && ASM) { const t = ASM.combined.tools.find(x => x.id === sel.slice(3)); if (t) t.used_by.forEach(u => instOf(u.cid).forEach(i => { for (let f = i.faces[0]; f < i.faces[1]; f++) s.add(f); })); return s; }
+  selFeatures().forEach(id => (FEAT[id] ? FEAT[id].face_ids : []).forEach(f => s.add(f))); return s;
+}
 
 /* camera */
 let fly = null;
@@ -374,10 +495,12 @@ cv.addEventListener('pointermove', ev => {
 });
 cv.addEventListener('pointerleave', () => { tip.style.display = 'none'; if (!pinned) setHover(null); });
 cv.addEventListener('pointerdown', ev => down = [ev.clientX, ev.clientY]);
+cv.addEventListener('dblclick', ev => { if (!R || !R.assembly) return; const f = pick(ev); const i = f >= 0 ? R.faces[f] : null; if (i && i.c) openComp(i.c); });
 cv.addEventListener('pointerup', ev => {
   if (!down) return; const moved = Math.hypot(ev.clientX - down[0], ev.clientY - down[1]); down = null; if (moved > 5) return;
   const f = pick(ev); if (f < 0) return;
   const info = setHover(f); pinned = info;
+  if (info.c) { pinned = null; if (tab !== 'asm') setTab('asm'); select('a:' + info.c, false); return; }
   if (info.k) { tab = 'feat'; document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === 'feat')); select('f:' + info.k, false); }
 });
 
@@ -385,7 +508,7 @@ function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (!w 
 const ro = new ResizeObserver(resize); ro.observe(stage);
 (function loop(now) {
   if (fly) { const u = Math.min(1, (now - fly.t) / 650), e = u < .5 ? 2 * u * u : 1 - ((-2 * u + 2) ** 2) / 2; cam.position.lerpVectors(fly.p0, fly.p1, e); ctl.target.lerpVectors(fly.t0, fly.t1, e); if (u >= 1) fly = null; }
-  ctl.update(); placeChip(); simStep(now); Rn.render(scene, cam); requestAnimationFrame(loop);
+  ctl.update(); placeChip(); simStep(now); explStep(now); Rn.render(scene, cam); requestAnimationFrame(loop);
 })(performance.now());
 
 
@@ -650,7 +773,7 @@ $('#mCancel').addEventListener('click', () => { $('#modal').hidden = true; });
 $('#mOk').addEventListener('click', async () => {
   const body = {subgroup: $('#mSel').value, hardness_lo: +$('#mLo').value || null, hardness_hi: +$('#mHi').value || null};
   const r = await fetch(`/api/jobs/${JOB}/material`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-  if (r.ok) { const j = await r.json(); index(j.result); badge(); sel = null; $('#card').hidden = true; renderList(); paint(); }
+  if (r.ok) { const j = await r.json(); index(j.result); if (j.result.assembly) ASM = j.result.assembly; badge(); sel = null; $('#card').hidden = true; renderList(); paint(); }
   $('#modal').hidden = true;
 });
 

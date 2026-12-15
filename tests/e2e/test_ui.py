@@ -152,3 +152,47 @@ def test_cam_tab_generate_view_and_download(server, part_deep_slot, monkeypatch)
         assert d.value.suggested_filename.endswith(".py")
         assert not errors, errors
         browser.close()
+
+
+def test_assembly_explode_select_open_and_back(server, asm_fixture, tmp_path):
+    with pw.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"chromium unavailable: {e}")
+        page = browser.new_page(viewport={"width": 1300, "height": 800})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(server)
+        page.wait_for_function("document.querySelectorAll('#fMat option').length > 5")
+        page.set_input_files("#fModel", str(asm_fixture))
+        page.select_option("#fMat", "P.2.2")
+        page.click("#form button[type=submit]")
+        page.wait_for_selector("#app.on", timeout=60000)
+        assert page.is_visible("#tabAsm") and page.is_visible("#asmBar")
+        assert "assembly" in page.inner_text("#partMeta")
+        page.wait_for_timeout(2500)
+        assert not errors, errors
+        assert page.eval_on_selector('#explode', 'e => e.value') == '100'
+        txt = page.inner_text("#list")
+        assert "Base plate" in txt and "Clamp block" in txt and "ISO 8734 dowel pin 6x20 × 2" in txt
+        assert "Purchased standard part" in txt
+        page.screenshot(path=str(tmp_path / "asm.png"))
+        # reorder: move the clamp up
+        page.locator("[data-mv='-1'][data-cid='C2']").click()
+        page.wait_for_timeout(800)
+        assert 'Clamp' in page.inner_text('#list .asmrow .item .t >> nth=0'), (page.inner_text('#list')[:400], page.inner_text('#toast'))
+        # select the base plate and open it
+        page.locator("#list .item", has_text="Base plate").first.click()
+        assert "Open this part" in page.inner_text("#card")
+        page.locator("#card [data-open]").click()
+        page.wait_for_function("document.querySelector('#partMeta').textContent.includes('Base plate')", timeout=30000)
+        assert page.is_visible("#bAsmBack") and not page.is_visible("#asmCtl")
+        page.click(".tabs button[data-tab=tools]")
+        assert page.locator("#list .item").count() >= 1
+        page.click("#bAsmBack")
+        page.wait_for_function("document.querySelector('#partMeta').textContent.includes('assembly')", timeout=30000)
+        page.locator("#bAsmTog").click()
+        page.wait_for_function("+document.querySelector('#explode').value === 0", timeout=5000)
+        assert not errors, errors
+        browser.close()

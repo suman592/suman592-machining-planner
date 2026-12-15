@@ -61,3 +61,24 @@ def decode_mesh(buf: bytes) -> dict:
     o += (nf + 1) * 4
     edges = np.frombuffer(buf, np.float32, ne * 6, o).reshape(-1, 6)
     return {"positions": positions, "indices": indices, "face_starts": starts, "edges": edges}
+
+
+def merge_meshes(bufs: list[bytes]) -> tuple[bytes, list[dict]]:
+    """Concatenate MPM1 meshes (one per assembly instance) into one, with each part's face, vertex and
+    edge-segment ranges so the viewer can move parts independently (exploded view)."""
+    pos, idx, starts, edges, ranges = [], [], [0], [], []
+    nv = nt = nf = ne = 0
+    for b in bufs:
+        m = decode_mesh(b)
+        p, i, s, e = m["positions"], m["indices"], m["face_starts"], m["edges"]
+        pos.append(p)
+        idx.append(i + nv)
+        starts.extend((s[1:] + nt).tolist())
+        edges.append(e)
+        ranges.append({"faces": [nf, nf + len(s) - 1], "verts": [nv, nv + len(p)], "edges": [ne, ne + len(e)]})
+        nv, nt, nf, ne = nv + len(p), nt + len(i), nf + len(s) - 1, ne + len(e)
+    P = np.concatenate(pos).astype(np.float32) if pos else np.zeros((0, 3), np.float32)
+    Ix = np.concatenate(idx).astype(np.uint32) if idx else np.zeros((0, 3), np.uint32)
+    E = np.concatenate(edges).astype(np.float32) if edges else np.zeros((0, 6), np.float32)
+    head = b"MPM1" + struct.pack("<4I", nv, nt, nf, ne)
+    return head + P.tobytes() + Ix.tobytes() + np.asarray(starts, np.uint32).tobytes() + E.tobytes(), ranges

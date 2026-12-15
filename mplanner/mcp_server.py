@@ -46,9 +46,30 @@ def build_mcp(store: JobStore):
         if job.status != "done":
             return {"job_id": job.id, "status": job.status, "error": job.error}
         r = job.analysis.result
+        if "assembly" in r:
+            asm = job.assembly_view()
+            return {"job_id": job.id, "cached": cached, "assembly": True, "material": r["material"],
+                    "size_mm": r["size"], "components": [{k: c[k] for k in ("cid", "name", "qty", "status", "job")}
+                                                         for c in asm["components"]],
+                    "summary": asm["combined"]["summary"], "seconds": r["seconds"],
+                    "next": "Use each component's job id with the other tools, or get_assembly_plan."}
         return {"job_id": job.id, "cached": cached, "material": r["material"], "size_mm": r["size"],
                 "features": len(r["features"]), "setups": [f"{s['id']} {s['name']}" for s in r["setups"]],
                 "tools": len(r["plan"]["tools"]), "warnings": r["plan"]["warnings"], "seconds": r["seconds"]}
+
+    @mcp.tool()
+    def get_assembly_plan(job_id: str, order: list[str] | None = None) -> dict:
+        """For an assembly job: its components (with each part's own job id), the machining sequence and the
+        consolidated tool list. Optional order = component ids (C1, C2…) in machining sequence."""
+        j = _job(job_id)
+        if not j.analysis.parts:
+            raise ValueError("This job is a single part, not an assembly.")
+        if order:
+            from .assembly import combine
+            combine(j.analysis.result["assembly"], {}, order)
+            j.order = list(order)
+        a = j.assembly_view()
+        return {"components": a["components"], "combined": a["combined"]}
 
     @mcp.tool()
     def get_features(job_id: str) -> list:

@@ -112,6 +112,47 @@ def _sim_sheet(wb, cam):
     ws.freeze_panes = "B5"
 
 
+def req_text(t: dict) -> str:
+    """Geometric requirement the tool was sized to (from the cutting contact of the feature)."""
+    q = t.get("requirement") or {}
+    if not q:
+        return ""
+    g = (lambda k: f"{q[k]:g}" if isinstance(q.get(k), (int, float)) else str(q.get(k)))
+    parts = []
+    if "lu_min" in q:
+        if q.get("dc") is not None:
+            parts.append(f"Ø{g('dc')}")
+        parts.append(f"LU ≥ {g('lu_min')} mm" + (f" ({g('ld')}×D)" if q.get("ld") else ""))
+        if q.get("depth") is not None:
+            parts.append(f"for {g('depth')} deep")
+        if q.get("ik"):
+            parts.append(f"IK {q['ik']}")
+        return " · ".join(parts)
+    if q.get("dc_max") is not None:
+        parts.append(f"Ø {g('dc_min')}–{g('dc_max')}" if q.get("dc_min") else f"Ø ≤ {g('dc_max')}")
+    if q.get("apmx_min") is not None:
+        parts.append(f"APMX ≥ {g('apmx_min')}")
+    if q.get("reach_min") and q["reach_min"] > (q.get("apmx_min") or 0) + 0.5:
+        parts.append(f"reach ≥ {g('reach_min')}")
+    if q.get("re"):
+        parts.append(f"RE {g('re')}")
+    if (q.get("passes") or 1) > 1:
+        parts.append(f"{q['passes']} axial passes of {g('contact_total')} total")
+    if not parts:
+        parts = [f"{k} {v}" for k, v in q.items() if v not in (None, "", [])]
+    return " · ".join(parts) + (f" ({q['op']})" if q.get("op") else "")
+
+
+def special_text(t: dict) -> str:
+    from .toolplan import _spec_text
+    return _spec_text(t.get("special") or {})
+
+
+def status_text(t: dict) -> str:
+    return {"standard": "Standard (master catalogue)", "special": "SPECIAL – quote required",
+            "catalogue": "Catalogue (Toolfinder)"}.get(t.get("status") or "", t.get("status") or "Rule-based")
+
+
 def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | None = None) -> bytes:
     wb = Workbook()
     mat, plan = result["material"], result["plan"]
@@ -205,19 +246,23 @@ def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | Non
         a, c = t.get("article") or {}, t.get("cutting") or {}
         trows.append((t["id"], t["type"], t["dia"], t["reach"], t["family"], a.get("art") or None,
                       a.get("desc") or t.get("note") or None, c.get("vc"), c.get("fz"), c.get("n"), c.get("vf"),
-                      _ev(t), t["reason"], t["alternative"], t["confidence"], ", ".join(t["features"]), None, None))
+                      _ev(t), t["reason"], t["alternative"], t["confidence"], ", ".join(t["features"]),
+                      status_text(t), req_text(t) or None, special_text(t) or None, None, None))
     _table(tl, 4, ["Tool #", "Tool type", "Ø (mm)", "Reach", "CERATIZIT family / series", "Article no.", "Description / note",
                    "Vc (m/min)", "fz (mm)", "n (rpm)", "vf (mm/min)", "Field evidence", "Why", "Alternative",
-                   "Confidence", "Features", "Plan steps", "Stock checked? (Y/N)"], trows,
-           [8, 28, 8, 14, 34, 14, 34, 10, 9, 9, 10, 34, 44, 26, 30, 16, 10, 12], inputs=(18,))
+                   "Confidence", "Features", "Status", "Requirement (sized from the cutting contact)",
+                   "Special tool – dimensions to quote", "Plan steps", "Stock checked? (Y/N)"], trows,
+           [8, 28, 8, 14, 34, 14, 34, 10, 9, 9, 10, 34, 44, 26, 30, 16, 20, 40, 50, 10, 12], inputs=(21,))
     for r in range(5, 5 + len(trows)):
-        tl.cell(r, 17, f"=COUNTIF('Operation Plan'!$G:$G,A{r})")
+        tl.cell(r, 20, f"=COUNTIF('Operation Plan'!$G:$G,A{r})")
         if tl.cell(r, 6).value is None:
             tl.cell(r, 6).fill = PatternFill("solid", fgColor="FFFF00")
+        if tl.cell(r, 17).value and tl.cell(r, 17).value.startswith("SPECIAL"):
+            tl.cell(r, 17).font = Font(name=ARIAL, size=10, bold=True, color=RED)
     if trows:
         dv = DataValidation(type="list", formula1='"Y,N"', allow_blank=True)
         tl.add_data_validation(dv)
-        dv.add(f"R5:R{4 + len(trows)}")
+        dv.add(f"U5:U{4 + len(trows)}")
 
     sd = wb.create_sheet("Surface Dimensions")
     _title(sd, "Surface dimensions measured from the model", "Identical surfaces grouped (Qty) – same text as the 3D hover")
@@ -321,6 +366,82 @@ def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | Non
 
     for ws in wb.worksheets:
         ws.sheet_view.showGridLines = False
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def build_assembly_workbook(result: dict, parts: dict, licensed_to: str | None = None) -> bytes:
+    """Assembly plan: components, machining sequence, every part's operations, consolidated tool list."""
+    wb = Workbook()
+    asm, mat = result["assembly"], result["material"]
+    comb = asm["combined"]
+    ov = wb.active
+    ov.title = "Assembly"
+    _title(ov, f"{result['file']} – assembly machining plan",
+           "Generated by Machining Planner" + (f" · Licensed to: {licensed_to} · © Suman Chandra, internal use only"
+                                               if licensed_to else ""))
+    sm = comb["summary"]
+    rows = [("Model", result["file"]),
+            ("Envelope (X × Y × Z)", " × ".join(f"{v:.2f}" for v in result["size"]) + " mm"),
+            ("Material", mat.get("designation") or "NOT IDENTIFIED – pick a material"),
+            ("Components", f"{sm['components']} different parts, {sm['parts_total']} pieces in total"),
+            ("Machined / purchased", f"{sm['planned']} planned · {sm['purchased']} purchased"),
+            ("Distinct tools", f"{sm['distinct_tools']} ({sm['specials']} special)"),
+            ("Warnings", " | ".join(comb["warnings"]) or "None")]
+    for i, (a, b) in enumerate(rows, 4):
+        ov.cell(i, 1, a).font = Font(name=ARIAL, bold=True, size=10)
+        c = ov.cell(i, 2, b)
+        c.font, c.alignment = Font(name=ARIAL, size=10), Alignment(wrap_text=True, vertical="top")
+    ov.column_dimensions["A"].width, ov.column_dimensions["B"].width = 24, 100
+    hr = 6 + len(rows)
+    crow = [(s["seq"], s["cid"], s["name"], s["qty"], s["status"], s["material"], s["features"], s["setups"], s["ops"],
+             len(s["tools"]), s["specials"], None) for s in comb["sequence"]]
+    _table(ov, hr, ["Seq", "Part", "Name", "Qty", "Status", "Material", "Features", "Setups", "Operations / part",
+                    "Tools", "Specials", "Operations × qty"], crow, [6, 7, 36, 6, 12, 10, 10, 8, 12, 8, 9, 14])
+    for r in range(hr + 1, hr + 1 + len(crow)):
+        ov.cell(r, 12, f"=I{r}*D{r}")
+    ov.freeze_panes = ov.cell(hr + 1, 3)
+
+    sq = wb.create_sheet("Sequence")
+    _title(sq, "Machining sequence", "Parts in the order set in the planner, each with its setups and operations")
+    srows = []
+    for s in comb["sequence"]:
+        r = parts.get(s["cid"])
+        if r is None:
+            srows.append((s["seq"], s["cid"], s["name"], "—", "—", "Purchased part" if s["status"] == "purchased"
+                          else "Not planned yet", None, None, None, None))
+            continue
+        feats = {f["id"]: f for f in r["features"]}
+        tools = {t["id"]: t for t in r["plan"]["tools"]}
+        setup_of = {fid: st for st in r["setups"] for fid in st["feature_ids"]}
+        for st in r["setups"]:
+            for p in r["plan"]["steps"]:
+                if setup_of.get(p["feature_id"]) is not st:
+                    continue
+                t = tools.get(p["tool"]["id"], p["tool"])
+                a = t.get("article") or {}
+                srows.append((s["seq"], s["cid"], s["name"], f"{st['id']} {st['name']}", p["feature_id"],
+                              f"{p['action']} – {feats.get(p['feature_id'], {}).get('label', '')}",
+                              f"{t['type']}{' Ø' + format(t['dia'], 'g') if t.get('dia') else ''}",
+                              a.get("art") or None, status_text(t), special_text(t) or req_text(t) or None))
+    _table(sq, 4, ["Seq", "Part", "Name", "Setup", "Feature", "Operation", "Tool", "Article no.", "Status",
+                   "Special spec / requirement"], srows, [6, 7, 30, 26, 9, 44, 24, 14, 22, 60])
+
+    tl = wb.create_sheet("Consolidated Tools")
+    _title(tl, "Consolidated tool list", "One row per distinct tool across the assembly, with the parts that use it")
+    trows = []
+    for t in comb["tools"]:
+        a = t.get("article") or {}
+        trows.append((t["id"], t["type"], t["dia"], t["family"], a.get("art") or None, a.get("desc") or None,
+                      status_text(t), req_text(t) or None, special_text(t) or None,
+                      ", ".join(f"{u['name']} ({u['tool_id']})" for u in t["used_by"]), len(t["used_by"]), None))
+    _table(tl, 4, ["#", "Tool type", "Ø (mm)", "CERATIZIT family / series", "Article no.", "Description", "Status",
+                   "Requirement", "Special – dimensions to quote", "Used by", "Parts", "Stock checked? (Y/N)"], trows,
+           [6, 26, 8, 30, 14, 40, 22, 40, 50, 40, 7, 12], inputs=(12,))
+    for r in range(5, 5 + len(trows)):
+        if (tl.cell(r, 7).value or "").startswith("SPECIAL"):
+            tl.cell(r, 7).font = Font(name=ARIAL, size=10, bold=True, color=RED)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

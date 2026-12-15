@@ -42,13 +42,22 @@ th{color:var(--mute);font-weight:600;font-size:12px}
   <div id="panel" hidden>
     <section id="dataSec">
       <h2>CERATIZIT data</h2>
-      <p style="margin:0 0 12px;color:#5d6670">The planner picks article numbers and catalogue cutting data from these two sources. Prices are never imported; field-record notes, machines and competitor names are removed.</p>
+      <p style="margin:0 0 12px;color:#5d6670">The planner picks article numbers, tool sizes and catalogue cutting data from these sources. Prices are never imported; field-record notes, machines and competitor names are removed.</p>
       <table><thead><tr><th>Source</th><th>Version</th><th>Contents</th><th>Imported</th><th></th></tr></thead><tbody id="dataRows"></tbody></table>
       <div class="row" style="margin-top:12px">
         <button id="tfBtn" type="button">Refresh from Toolfinder</button>
         <label style="flex-direction:row;align-items:center;gap:8px;color:#1f2327;font-size:14px">Application Guide MASTER (.html)
           <input id="gdFile" type="file" accept=".html,.htm"></label>
         <button id="gdBtn" type="button">Upload guide</button>
+      </div>
+      <h3 style="margin:18px 0 6px;font-size:15px">Master catalogue (sizing engine)</h3>
+      <p style="margin:0 0 8px;color:#5d6670;font-size:14px">Drill and end-mill master data used to size Dc, flute length, APMX and reach from the cutting contact, pick the item code, and specify Specials. Upload any of the four; files you leave out keep their last import. Prices are dropped on import.</p>
+      <div class="row">
+        <label>SCD catalogue (.xlsx)<input id="mScd" type="file" accept=".xlsx"></label>
+        <label>End-mill portfolio (.xlsx)<input id="mEnd" type="file" accept=".xlsx"></label>
+        <label>SilverLine catalogue (.pdf)<input id="mSil" type="file" accept=".pdf"></label>
+        <label>SC Advisor workbook (.xlsx)<input id="mAdv" type="file" accept=".xlsx"></label>
+        <button id="mBtn" type="button">Import master data</button>
       </div>
       <div class="err" id="derr"></div>
     </section>
@@ -89,10 +98,11 @@ const api = (p, body) => fetch(p, body === undefined ? {} : {method: 'POST', hea
 
 async function loadData() {
   const r = await api('/api/admin/data'); if (!r.ok) return;
-  const d = await r.json(), t = d.toolfinder, g = d.guide;
+  const d = await r.json(), t = d.toolfinder, g = d.guide, m = d.master;
   $('#dataRows').innerHTML =
     `<tr><td>Unified Toolfinder</td><td>${t ? esc(t.version) + ' · ' + esc(t.build) : '–'}</td><td>${t ? t.drills.toLocaleString() + ' drills · ' + t.endmills.toLocaleString() + ' end mills' : '<b style="color:#b00016">not loaded</b>'}</td><td>${esc(t ? t.imported : '–')}</td><td></td></tr>` +
-    `<tr><td>Application Guide</td><td>${g ? esc(g.version) + ' · ' + esc(g.built) : '–'}</td><td>${g ? g.families + ' catalogue families · ' + g.field_records + ' field records · ' + g.subgroups + ' subgroups' : '<b style="color:#b00016">not loaded</b>'}</td><td>${esc(g ? g.imported : '–')}</td><td></td></tr>`;
+    `<tr><td>Application Guide</td><td>${g ? esc(g.version) + ' · ' + esc(g.built) : '–'}</td><td>${g ? g.families + ' catalogue families · ' + g.field_records + ' field records · ' + g.subgroups + ' subgroups' : '<b style="color:#b00016">not loaded</b>'}</td><td>${esc(g ? g.imported : '–')}</td><td></td></tr>` +
+    `<tr><td>Master catalogue</td><td>–</td><td>${m ? (m.drills || 0).toLocaleString() + ' drills · ' + (m.endmills || 0).toLocaleString() + ' end mills · ' + (m.silverline_merged || 0) + ' SilverLine rows · ' + (m.advisor_params || 0) + ' advisor parameters' : '<b style="color:#b00016">not loaded – sizing uses the rule set</b>'}</td><td>${esc(m ? m.imported : '–')}</td><td></td></tr>`;
 }
 async function busy(btn, fn) {
   const old = btn.textContent; btn.disabled = true; btn.textContent = 'Working…'; $('#derr').textContent = '';
@@ -105,6 +115,12 @@ $('#gdBtn').addEventListener('click', e => {
   const f = $('#gdFile').files[0]; if (!f) { $('#derr').textContent = 'Choose the Application Guide MASTER .html file first.'; return; }
   const fd = new FormData(); fd.append('file', f);
   busy(e.currentTarget, () => fetch('/api/admin/data/guide', {method: 'POST', body: fd}));
+});
+$('#mBtn').addEventListener('click', e => {
+  const fd = new FormData(); let n = 0;
+  [['scd', '#mScd'], ['endmills', '#mEnd'], ['silverline', '#mSil'], ['advisor', '#mAdv']].forEach(([k, id]) => { const f = $(id).files[0]; if (f) { fd.append(k, f); n++; } });
+  if (!n) { $('#derr').textContent = 'Choose at least one master file.'; return; }
+  busy(e.currentTarget, () => fetch('/api/admin/data/master', {method: 'POST', body: fd}));
 });
 async function load() {
   const r = await api('/api/admin/licences');

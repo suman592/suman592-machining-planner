@@ -174,3 +174,59 @@ def part_stepped_holes_x6(tmp_path):
             s = cut(s, cyl((x, -1, z), (0, 1, 0), 3.3, 12))
             s = cut(s, cyl((x, 3.6, z), (0, 1, 0), 5.5, 7))
     return write_step(s, tmp_path / "cbore6.step")
+
+
+def write_assembly(parts, path, name="Test assembly"):
+    """parts = [(name, shape, [(dx, dy, dz), ...])]: one named XCAF part, placed once per offset."""
+    from OCP.gp import gp_Trsf, gp_Vec
+    from OCP.STEPCAFControl import STEPCAFControl_Writer
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.XCAFApp import XCAFApp_Application
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+
+    doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
+    XCAFApp_Application.GetApplication_s().InitDocument(doc)
+    st = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    asm = st.NewShape()
+    TDataStd_Name.Set_s(asm, TCollection_ExtendedString(name))
+    for pname, shape, offsets in parts:
+        lab = st.AddShape(shape, False)
+        TDataStd_Name.Set_s(lab, TCollection_ExtendedString(pname))
+        for dx, dy, dz in offsets:
+            t = gp_Trsf()
+            t.SetTranslation(gp_Vec(dx, dy, dz))
+            st.AddComponent(asm, lab, TopLoc_Location(t))
+    st.UpdateAssemblies()
+    w = STEPCAFControl_Writer()
+    w.SetNameMode(True)
+    w.Transfer(doc)
+    assert w.Write(str(path)) == IFSelect_RetDone
+    return path
+
+
+@pytest.fixture
+def asm_fixture(tmp_path):
+    """Base plate 60x10x40 (Y up) with two Ø6 through holes along Y; two ISO 8734 dowel pins Ø6x20 in them
+    (protruding 5 below and 5 above); a clamp block 20x8x20 sitting on top with a Ø6.6 through hole."""
+    plate = cut(box(0, 0, 0, 60, 10, 40), cyl((15, -1, 20), (0, 1, 0), 3, 12), cyl((45, -1, 20), (0, 1, 0), 3, 12))
+    pin = cyl((0, 0, 0), (0, 1, 0), 3, 20)
+    clamp = cut(box(0, 0, 0, 20, 8, 20), cyl((10, -1, 10), (0, 1, 0), 3.3, 10))
+    return write_assembly([("Base plate", plate, [(0, 0, 0)]),
+                           ("ISO 8734 dowel pin 6x20", pin, [(15, -5, 20), (45, -5, 20)]),
+                           ("Clamp block", clamp, [(20, 10, 10)])], tmp_path / "fixture_asm.step")
+
+
+@pytest.fixture
+def asm_plain_solids(tmp_path):
+    """Two separate solids in one plain STEP (no assembly structure): a block and a smaller block beside it."""
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+    c = TopoDS_Compound()
+    b = BRep_Builder()
+    b.MakeCompound(c)
+    b.Add(c, cut(box(0, 0, 0, 30, 10, 30), cyl((15, -1, 15), (0, 1, 0), 2.5, 12)))
+    b.Add(c, box(40, 0, 0, 10, 10, 10))
+    return write_step(c, tmp_path / "two_solids.step")

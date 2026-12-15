@@ -12,7 +12,8 @@ from .facetext import face_info
 from .features import Feature, analyze_features
 from .geometry import bounding_box, face_table, load_shape
 from .materials import Material, from_subgroup
-from .mesh import build_mesh, decode_mesh  # noqa: F401  (re-exported for callers and tests)
+from .mesh import build_mesh, decode_mesh, merge_meshes  # noqa: F401  (re-exported for callers and tests)
+from . import assembly
 from . import catalog
 from .dynamic import dynamic_options
 from .setups import plan_setups
@@ -29,6 +30,9 @@ class Analysis:
     features: list = field(default_factory=list)
     shape: object = field(default=None, repr=False)   # kept in memory only, for toolpath generation
     faces: list = field(default=None, repr=False)
+    components: dict = field(default_factory=dict, repr=False)   # assembly: cid -> Analysis of that part
+    parts: dict = field(default_factory=dict, repr=False)        # assembly: cid -> assembly.Component
+    ctx: dict = field(default_factory=dict, repr=False)          # assembly: callouts/drawing for later parts
 
 
 def choose_material(drawing_material: Material, subgroup: str | None, hardness) -> Material:
@@ -96,20 +100,58 @@ def analyze(model_bytes: bytes, filename: str, drawing_bytes: bytes | None = Non
     material = choose_material(drawing.material if drawing else Material(status="unresolved"), material_subgroup, hardness)
     say("Loading model", 10)
     fd, tmp = tempfile.mkstemp(suffix=ext)
+    instances = None
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(model_bytes)
         shape = load_shape(tmp)
+        if count_solids(shape) > 1:
+            instances = assembly.consolidate(assembly.read_instances(tmp))
     finally:
         os.unlink(tmp)
-    say("Reading surfaces", 25)
+    dctx = {"provided": bool(drawing_bytes), "material_text": drawing.material_text if drawing else "",
+            "callouts": callouts}
+    if instances and len(instances) > 1:
+        return analyze_assembly(instances, filename, dctx, material, machine, say, t0)
+    a = analyze_shape(shape, filename, dctx, material, machine, say)
+    a.result["seconds"] = round(time.time() - t0, 2)
+    say("Done", 100)
+    return a
+
+
+def annotate(plan: dict) -> dict:
+    """Readable status, sizing requirement and special-tool spec on every tool (UI cards, Excel, MCP)."""
+    from .excel import req_text, special_text, status_text
+    for t in plan.get("tools", []):
+        t["status_text"], t["requirement_text"], t["special_text"] = status_text(t), req_text(t), special_text(t)
+    return plan
+
+
+def count_solids(shape) -> int:
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    n, ex = 0, TopExp_Explorer(shape, TopAbs_SOLID)
+    while ex.More():
+        n += 1
+        ex.Next()
+    return n
+
+
+def analyze_shape(shape, filename: str, dctx: dict, material: Material, machine: str = "standard",
+                  progress=None, lo: int = 25, hi: int = 95) -> Analysis:
+    """Features, setups, tooling, face info and mesh of one solid part (already loaded)."""
+    say = progress or (lambda stage, pct: None)
+    pct = (lambda f: int(lo + (hi - lo) * f))
+    t0 = time.time()
+    callouts = dctx["callouts"]
+    say("Reading surfaces", pct(0))
     faces = face_table(shape)
     bb = bounding_box(shape)
-    say("Recognising features", 45)
+    say("Recognising features", pct(.3))
     features = analyze_features(shape, callouts, faces)
-    say("Planning setups and tools", 70)
+    say("Planning setups and tools", pct(.65))
     plan, setups = tooling_block(features, material, machine, bb, faces)
-    say("Building 3D view", 85)
+    say("Building 3D view", pct(.85))
     owner = {}
     for f in features:
         for i in f.face_ids:
@@ -121,25 +163,123 @@ def analyze(model_bytes: bytes, filename: str, drawing_bytes: bytes | None = Non
         "bbox": [round(v, 4) for v in bb],
         "size": [round(bb[3] - bb[0], 2), round(bb[4] - bb[1], 2), round(bb[5] - bb[2], 2)],
         "material": material.to_dict(),
-        "drawing": {"provided": bool(drawing_bytes), "material_text": drawing.material_text if drawing else "",
+        "drawing": {"provided": dctx["provided"], "material_text": dctx["material_text"],
                     "callouts": callouts.to_dict()},
         "features": [f.to_dict() for f in features],
         "setups": [s.to_dict() for s in setups],
-        "plan": catalog.enrich(plan.to_dict(), material),
+        "plan": annotate(catalog.enrich(plan.to_dict(), material)),
         "dynamic": dynamic_options(features, material, plan),
         "faces": infos,
         "machine": machine,
         "seconds": round(time.time() - t0, 2),
     }
-    say("Done", 100)
     return Analysis(result=result, mesh=mesh, features=features, shape=shape, faces=faces)
 
 
+MAX_EAGER_COMPONENTS = 12
+
+
+def analyze_assembly(instances, filename, dctx, material, machine, say, t0) -> Analysis:
+    """Split into components, plan each machined part separately, and keep the whole for the exploded view."""
+    say(f"Assembly: {len(instances)} parts – grouping identical parts", 15)
+    comps = assembly.group(instances)
+    say("Working out the exploded view", 20)
+    offsets = assembly.explode(instances)
+    analyses, rows = {}, []
+    machined = [c for c in comps if not c.purchased]
+    for c in comps:
+        status = "purchased" if c.purchased else "pending"
+        if not c.purchased and len(analyses) < MAX_EAGER_COMPONENTS:
+            k = len(analyses)
+            lo = 25 + int(65 * k / max(1, min(len(machined), MAX_EAGER_COMPONENTS)))
+            hi = 25 + int(65 * (k + 1) / max(1, min(len(machined), MAX_EAGER_COMPONENTS)))
+            name = c.name
+            analyses[c.cid] = analyze_shape(c.shape, f"{filename} › {c.name}", dctx, material, machine,
+                                            lambda st, p, n=name: say(f"{n}: {st}", p), lo, hi)
+            _tag_component(analyses[c.cid], c)
+            status = "planned"
+        d = c.to_dict()
+        d["status"] = status
+        rows.append(d)
+    say("Building assembly view", 92)
+    by_iid = {i.iid: i for i in instances}
+    order = [iid for c in comps for iid in c.iids]
+    bufs, infos = [], []
+    for iid in order:
+        i = by_iid[iid]
+        fs = face_table(i.shape)
+        bufs.append(build_mesh(i.shape, fs))
+        c = next(x for x in comps if x.cid == i.cid)
+        infos += [{"k": None, "c": i.cid, "i": iid, "big": c.name,
+                   "lines": [f"{c.qty} off · {'purchased part' if c.purchased else 'machined part'}",
+                             "Click to open this part"], "call": None, "dl": None} for _ in fs]
+    mesh, ranges = merge_meshes(bufs)
+    inst_rows = []
+    for iid, rg in zip(order, ranges):
+        i = by_iid[iid]
+        inst_rows.append({"iid": iid, "cid": i.cid, "name": i.name, **rg, "offset": offsets[iid],
+                          "centroid": [round(v, 4) for v in i.centroid], "bbox": [round(v, 4) for v in i.bbox]})
+    lo3 = [min(i.bbox[k] for i in instances) for k in range(3)]
+    hi3 = [max(i.bbox[3 + k] for i in instances) for k in range(3)]
+    asm = {"components": rows, "instances": inst_rows}
+    asm["combined"] = assembly.combine(asm, analyses)
+    result = {
+        "file": filename, "kind": "assembly",
+        "bbox": [round(v, 4) for v in lo3 + hi3], "size": [round(hi3[k] - lo3[k], 2) for k in range(3)],
+        "material": material.to_dict(),
+        "drawing": {"provided": dctx["provided"], "material_text": dctx["material_text"],
+                    "callouts": dctx["callouts"].to_dict()},
+        "features": [], "setups": [], "dynamic": [], "faces": infos, "machine": machine,
+        "plan": {"steps": [], "tools": [], "warnings": [
+            f"Assembly of {len(instances)} parts ({len(comps)} different). Pick a part to see its operations and "
+            "tooling; the Assembly tab shows the combined sequence."]},
+        "assembly": asm,
+        "seconds": round(time.time() - t0, 2),
+    }
+    say("Done", 100)
+    return Analysis(result=result, mesh=mesh, components=analyses, parts={c.cid: c for c in comps},
+                    ctx={"dctx": dctx, "machine": machine, "file": filename})
+
+
+def _tag_component(a: Analysis, c) -> None:
+    a.result["component"] = {"cid": c.cid, "name": c.name, "qty": c.qty}
+
+
+def analyze_component(parent: Analysis, cid: str, material: Material | None = None) -> Analysis:
+    """Plan a part of an assembly that was not planned up front (a purchased part, or beyond the first 12)."""
+    c = parent.parts.get(cid)
+    if c is None:
+        raise ValueError(f"No component {cid} in this assembly.")
+    if cid not in parent.components:
+        mat = material or from_dict_material(parent.result["material"])
+        a = analyze_shape(c.shape, f"{parent.ctx['file']} › {c.name}", parent.ctx["dctx"], mat,
+                          parent.ctx["machine"])
+        _tag_component(a, c)
+        parent.components[cid] = a
+        for row in parent.result["assembly"]["components"]:
+            if row["cid"] == cid:
+                row["status"] = "planned"
+    return parent.components[cid]
+
+
+def from_dict_material(d: dict) -> Material:
+    if d.get("status") == "resolved" and d.get("subgroup"):
+        return from_subgroup(d["subgroup"], tuple(d["hardness_hrc"]) if d.get("hardness_hrc") else None,
+                             d.get("designation"), d.get("condition"), d.get("source_text") or "")
+    return Material(status="unresolved")
+
+
 def retool(analysis: Analysis, material: Material, machine: str = "standard") -> Analysis:
-    """Re-run tooling with another material without re-reading the geometry."""
+    """Re-run tooling with another material without re-reading the geometry (every part, for an assembly)."""
+    if analysis.parts:
+        for a in analysis.components.values():
+            retool(a, material, machine)
+        analysis.result["material"] = material.to_dict()
+        analysis.ctx["machine"] = machine
+        return analysis
     plan, setups = tooling_block(analysis.features, material, machine, analysis.result.get("bbox"), analysis.faces)
     analysis.result["material"] = material.to_dict()
-    analysis.result["plan"] = catalog.enrich(plan.to_dict(), material)
+    analysis.result["plan"] = annotate(catalog.enrich(plan.to_dict(), material))
     analysis.result["dynamic"] = dynamic_options(analysis.features, material, plan)
     analysis.result["setups"] = [s.to_dict() for s in setups]
     return analysis
