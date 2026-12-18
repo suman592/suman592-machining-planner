@@ -547,6 +547,40 @@ def _faces_region(an, frame, fids, r):
             float(L[:, 1].max() + r)), float(L[:, 2].min())
 
 
+def _spot_face(path, an, frame, op, rc, clear):
+    """Plunge the spot-face / counterbore cutter along the hole axis to the floor; where the spot face breaks out
+    to the side, feed out through the open side so the floor beyond the cutter circle is cleaned up too."""
+    f, faces = _feature_faces(an, op.feature_ids[0])
+    d = f.dims if f else {}
+    cb = d.get("counterbore_diameter") or op.tool.dia
+    pts, w = _hole_points(an, frame, op.feature_ids[0], cb)
+    path.warnings += w
+    pts = _only_reachable(path, rc, frame, pts, cb / 2, an)
+    depth, r, p = op.params.depth or d.get("counterbore_depth") or 0.0, op.tool.dia / 2, op.params
+    floor_pts = []
+    for fr in faces:
+        if fr.kind == "plane" and fr.normal is not None and abs(float(np.dot(fr.normal, frame.R[2])) - 1) < 1e-4:
+            for lp in face_polygons(fr.face):
+                floor_pts += [frame.local(q) for q in lp]
+    for x, y, zt in pts:
+        zb = zt - depth
+        path.add("rapid", [[x, y, clear], [x, y, zt + p.retract]])
+        path.add("plunge", [[x, y, zb]])
+        if d.get("spot_face_open") and floor_pts:
+            far = max(floor_pts, key=lambda q: (q[0] - x) ** 2 + (q[1] - y) ** 2)
+            v = np.array([far[0] - x, far[1] - y])
+            dist = float(np.linalg.norm(v))
+            if dist > r + 0.05:
+                u = v / dist
+                ex, ey = x + u[0] * (dist + 0.5), y + u[1] * (dist + 0.5)
+                path.add("feed", [[ex, ey, zb]])
+                path.add("rapid", [[ex, ey, clear]])
+                path.warnings.append(f"{op.feature_ids[0]}: open spot face – the cutter exits through the open side "
+                                     f"after the plunge ({dist:.2f} mm from the axis).")
+                continue
+        path.add("rapid", [[x, y, zt + p.retract], [x, y, clear]])
+
+
 def _hole_points(an, frame, fid, dia_hint=None):
     f, faces = _feature_faces(an, fid)
     warn = []
@@ -577,7 +611,7 @@ def _hole_points(an, frame, fid, dia_hint=None):
 
 
 # ---------------- gouge protection (check surface) ----------------
-NO_PROTECT = {"spot", "drill", "peck_drill", "ream", "chamfer", "helical_bore", "thread_mill", "engrave",
+NO_PROTECT = {"spot_face", "spot", "drill", "peck_drill", "ream", "chamfer", "helical_bore", "thread_mill", "engrave",
               "special", "external"}
 
 
@@ -830,6 +864,8 @@ def generate(an, plan) -> dict[str, OpPath]:
                         path.add("rapid", [[x, y, clear], [x, y, zt + p.retract]])
                         path.add("plunge", [[x, y, zt - depth]])
                         path.add("rapid", [[x, y, zt + p.retract], [x, y, clear]])
+                elif op.kind == "spot_face":
+                    _spot_face(path, an, frame, op, rc, clear)
                 elif op.kind in ("helical_bore", "thread_mill"):
                     f = next((x for x in an.features if x.id == op.feature_ids[0]), None)
                     pts, w = _hole_points(an, frame, op.feature_ids[0])
@@ -851,23 +887,24 @@ def generate(an, plan) -> dict[str, OpPath]:
                         path.add("feed", _helix(x, y, rr, zt - dep, zt - dep, 0.5)[:37])
                         path.add("feed", [[x, y, zt - dep]])
                         path.add("rapid", [[x, y, clear]])
-                elif op.kind in ("pocket_rough", "slot", "pocket_finish", "pocket_trochoidal", "slot_trochoidal"):
+                elif op.kind in ("pocket_rough", "slot", "pocket_finish", "pocket_trochoidal", "slot_trochoidal", "face"):
                     kinds = {x.id: x.kind for x in an.features}
                     fid = next((i for i in op.feature_ids if kinds.get(i) in ("floor", "slot", "inclined_floor")),
                                op.feature_ids[0])
-                    stock = p.stock_xy if op.kind != "pocket_finish" else 0.0
+                    fin = op.kind in ("pocket_finish", "face")
+                    stock = p.stock_xy if not fin else 0.0
                     ctx = None if kinds.get(fid) == "slot" else _floor_context(an, frame, fid, stock, r)
                     if kinds.get(fid) == "slot":
                         _slot_walls(path, an, frame, fid, op, p.ap, clear)
                     elif not ctx:
                         path.warnings.append(f"{fid}: no planar floor found – path not generated.")
                     else:
-                        zb = ctx["zfloor"] + (p.stock_z if op.kind != "pocket_finish" else 0.0)
+                        zb = ctx["zfloor"] + (p.stock_z if not fin else 0.0)
                         levels = _levels(ctx["ztop"], zb, p.ap)
                         note = set()
                         if op.kind in ("slot_trochoidal",):
                             _trochoid(path, ctx["dom"], levels, p.ae or 0.1 * op.tool.dia, clear, ctx["floor"])
-                        elif op.kind == "pocket_finish":
+                        elif fin:
                             _clearing(path, ctx["dom"], [zb], max(0.6 * op.tool.dia, 0.05), p.ramp_deg or 2.0, r, clear,
                                       ctx["floor"], note)
                         else:
@@ -893,7 +930,7 @@ def generate(an, plan) -> dict[str, OpPath]:
                     path.cycle = None
                 exact_3d = any("OpenCAMLib" in w for w in path.warnings)   # checked against the mesh already
                 if op.kind not in NO_PROTECT and path.moves and not exact_3d:
-                    finish = op.kind in ("pocket_finish", "contour_finish", "corner_rest", "ball_finish")
+                    finish = op.kind in ("pocket_finish", "contour_finish", "corner_rest", "ball_finish", "face")
                     protect(path, an, frame, r, 0.0 if finish else (p.stock_xy or 0.0), clear)
             except Exception as e:  # noqa: BLE001 - one bad feature must not stop the program
                 path.warnings.append(f"Toolpath failed: {e}")

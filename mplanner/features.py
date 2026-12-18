@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 
 from .drawing import Callouts
-from .geometry import FaceRec, RayCaster, bounding_box, face_table
+from .geometry import adjacency, FaceRec, RayCaster, bounding_box, face_table
 
 PRINCIPAL = [np.array(v, float) for v in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))]
 TAP_DRILL = {"M2": 1.6, "M2.5": 2.05, "M3": 2.5, "M4": 3.3, "M5": 4.2, "M6": 5.0, "M8": 6.8, "M10": 8.5,
@@ -197,6 +197,58 @@ def _hole_steps(segs, cones, axis, origin, entry_dir, t0, t1, through):
     return out
 
 
+def _attach_hole_planes(g, dims, entry, ids, faces, adj, used):
+    """Planes that belong to a hole: counterbore / spot-face floors and the entry plane around the mouth.
+
+    A floor is a plane square to the axis that touches the counterbore wall (shared edge) or whose centre lies
+    inside the counterbore. A spot face that breaks out to the side (open) has a floor that reaches outside the
+    counterbore circle; it still belongs to the hole, and machining it must start before the drill. The entry
+    plane is the plane the hole opens onto: its angle to the axis tells whether the drill meets a square face.
+    """
+    axis, origin = g["axis"], g["origin"]
+    by = {f.id: f for f in faces}
+    chain = {f.id for f in g["faces"]}
+    cyls = [f for f in g["faces"] if f.kind == "cylinder"]
+    r_main = dims["diameter"] / 2
+    r_cb = dims.get("counterbore_diameter", 0) / 2
+    big = {f.id for f in cyls if f.radius > r_main + 0.025}
+    ends = [_seg_t(x, axis, origin) for x in g["faces"]]
+    at_hi = float(entry @ axis) > 0
+    t_end = max(e[1] for e in ends) if at_hi else min(e[0] for e in ends)
+    floor_open = False
+    if r_cb:
+        for f in faces:
+            if f.kind != "plane" or f.id in chain or abs(abs(float(np.array(f.normal) @ axis)) - 1) > 1e-6:
+                continue
+            d = np.array(f.centre) - origin
+            radial = np.linalg.norm(d - (d @ axis) * axis)
+            touches = bool(adj.get(f.id, set()) & big)
+            inside = radial < r_cb + 1e-3 and f.area < math.pi * (r_cb + 1e-3) ** 2
+            if not (touches or inside) or f.id in used or abs(t_end - float(d @ axis)) < 0.05:
+                continue   # the plane at the mouth itself is the entry face, not a floor
+            ids.append(f.id)
+            dims["counterbore_depth"] = round(abs(t_end - float(d @ axis)), 3)
+            # does the floor reach outside the counterbore circle? (its bbox corners, projected on the plane)
+            pts = np.array([[f.bbox[i], f.bbox[j], f.bbox[k]] for i in (0, 3) for j in (1, 4) for k in (2, 5)])
+            rel = pts - origin
+            rr = np.linalg.norm(rel - np.outer(rel @ axis, axis), axis=1)
+            if f.area > math.pi * r_cb ** 2 + 0.05 or (touches and not inside and rr.min() > r_cb + 0.05):
+                floor_open = True
+        dims["spot_face_open"] = bool(dims.get("counterbore_partial") or floor_open)
+    # entry plane: the largest plane touching the mouth wall (counterbore if any, else the hole), not a floor
+    mouth = [f for f in cyls if (f.id in big) == bool(big)]
+    cands = [by[i] for f in mouth for i in adj.get(f.id, ()) if by[i].kind == "plane" and i not in ids and i not in chain
+             and float(np.array(by[i].normal) @ entry) > 0.05]
+    if cands:
+        # the face the hole opens onto passes through the mouth centre (an open spot face also touches others)
+        mouth_pt = origin + axis * t_end
+        ep = min(cands, key=lambda f: (round(abs(float((mouth_pt - np.array(f.centre)) @ np.array(f.normal))), 2),
+                                       -f.area))
+        ang = math.degrees(math.acos(min(1.0, abs(float(np.array(ep.normal) @ axis)))))
+        dims["entry_plane"] = {"face": ep.id, "normal": [round(float(v), 4) for v in ep.normal],
+                               "angle_deg": round(ang, 2)}
+
+
 def _cbore_floor_depth(g, axis, origin, at_hi, b_lo, b_hi, span_hi, span_lo):
     return None  # floor planes are located by the caller; the axial span is exact for flat-bottom counterbores
 
@@ -207,6 +259,7 @@ def analyze_features(shape, callouts: Callouts | None = None, faces: list[FaceRe
     faces = faces if faces is not None else face_table(shape)
     rc = RayCaster(shape)
     bb = bounding_box(shape)
+    adj = adjacency(shape)
     used = set()
     raw = []  # (kind, dims, face_ids, approach, axis)
 
@@ -217,19 +270,8 @@ def analyze_features(shape, callouts: Callouts | None = None, faces: list[FaceRe
             continue
         kind, dims, entry = res
         ids = [f.id for f in g["faces"]]
-        # annular floors of counterbores: planes perpendicular to the axis whose centre lies inside the counterbore
-        if kind == "hole" and "counterbore_diameter" in dims:
-            r_cb = dims["counterbore_diameter"] / 2 + 1e-3
-            for f in faces:
-                if f.kind == "plane" and abs(abs(float(np.array(f.normal) @ g["axis"])) - 1) < 1e-6:
-                    d = np.array(f.centre) - g["origin"]
-                    if np.linalg.norm(d - (d @ g["axis"]) * g["axis"]) < r_cb and f.area < math.pi * r_cb ** 2:
-                        ids.append(f.id)
-                        # depth from the top: distance from the floor to the chain's open end at the entry side
-                        t_floor = float(d @ g["axis"])
-                        ends = [(_seg_t(x, g["axis"], g["origin"])) for x in g["faces"]]
-                        t_end = max(e[1] for e in ends) if float(entry @ g["axis"]) > 0 else min(e[0] for e in ends)
-                        dims["counterbore_depth"] = round(abs(t_end - t_floor), 3)
+        if kind == "hole":
+            _attach_hole_planes(g, dims, entry, ids, faces, adj, used)
         used.update(ids)
         raw.append((kind, dims, ids, tuple(entry), tuple(g["axis"])))
 
@@ -304,9 +346,11 @@ def analyze_features(shape, callouts: Callouts | None = None, faces: list[FaceRe
                 and f.area < 40:
             raw.append(("chamfer", {"angle_deg": 45.0}, [f.id], tuple(n), None))
         elif tilt <= 30 and _faces_up_open(f, rc):
-            raw.append(("inclined_floor", {"angle_deg": round(tilt, 2)}, [f.id], tuple(n), None))
+            raw.append(("inclined_floor", {"angle_deg": round(tilt, 2), "normal": [round(float(v), 4) for v in n],
+                                           "area": round(f.area, 2)}, [f.id], tuple(n), None))
         else:
-            raw.append(("angled_face", {"angle_deg": round(tilt, 2)}, [f.id], tuple(n), None))
+            raw.append(("angled_face", {"angle_deg": round(tilt, 2), "normal": [round(float(v), 4) for v in n],
+                                        "area": round(f.area, 2)}, [f.id], tuple(n), None))
 
     # non-hole revolved faces
     for f in faces:
@@ -383,9 +427,13 @@ def _slot_approach(fs, n, rc):
 
 
 def _gkey(kind, dims, approach):
-    keep = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in dims.items() if k not in ("facing", "bbox")}
+    keep = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in dims.items()
+            if k not in ("facing", "bbox", "entry_plane", "area")}
     if kind in ("hole", "taper"):
-        return (kind, tuple(sorted((k, str(v)) for k, v in keep.items())), tuple(np.round(np.abs(approach), 2)))
+        ep = dims.get("entry_plane")
+        # same size, same tool axis (signed: a mirrored hole needs another setup), same entry angle
+        return (kind, tuple(sorted((k, str(v)) for k, v in keep.items())), tuple(np.round(approach, 2) + 0.0),
+                round(ep["angle_deg"], 0) if ep else None)
     if kind in ("concave_radius", "convex_radius", "chamfer"):
         return (kind, tuple(sorted((k, str(v)) for k, v in keep.items())))
     if kind == "undercut":
@@ -393,7 +441,9 @@ def _gkey(kind, dims, approach):
     if kind in ("face", "wall", "floor"):
         return (kind, tuple(dims.get("facing", [])), round(dims.get("depth", 0), 2))
     if kind in ("inclined_floor", "angled_face"):
-        return (kind, round(dims["angle_deg"], 1))
+        # one feature per plane orientation: faces at the same angle but facing different ways need different
+        # tool axes, so they are never grouped together
+        return (kind, round(dims["angle_deg"], 1), tuple(round(float(v), 2) for v in dims.get("normal", approach)))
     if kind in ("freeform", "marking"):
         return (kind,)
     return None  # slots stay individual
@@ -456,6 +506,8 @@ def _group(raw, bbs=None) -> list[Feature]:
         fid = f"{PREFIX[kind]}{counters[kind]}"
         qty = 1 if kind == "marking" else len(b)
         face_ids = sorted({i for x in b for i in x[2]})
+        if "area" in dims:
+            dims["area"] = round(sum(x[1].get("area", 0.0) for x in b), 2)
         if bbs is not None:
             pts = [bbs[i] for i in face_ids]
             dims["bbox"] = [round(min(p[j] for p in pts), 3) for j in range(3)] + [round(max(p[j] for p in pts), 3) for j in range(3, 6)]

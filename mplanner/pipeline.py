@@ -5,6 +5,8 @@ import os
 import pathlib
 import tempfile
 import time
+
+import numpy as np
 from dataclasses import dataclass, field
 
 from .drawing import Callouts, read_drawing
@@ -79,9 +81,13 @@ def local_depth_fn(faces, bbox):
 
 def tooling_block(features, setups_edm_material: Material, machine="standard", bbox=None, faces=None):
     local = local_depth_fn(faces, bbox) if faces is not None and bbox is not None else None
+    plan_setups(features)        # pre-pass: decides face vs wall milling of every angled plane before tooling
+    modes = {f.id: f.dims.get("mill_mode") for f in features}
     plan = recommend(features, setups_edm_material, machine, part_bbox=bbox, local=local)
     edm = {s.feature_id for s in plan.steps if s.action == "Wire EDM"}
     setups = plan_setups(features, frozenset(edm))
+    if any(f.dims.get("mill_mode") != modes[f.id] for f in features):
+        plan = recommend(features, setups_edm_material, machine, part_bbox=bbox, local=local)
     return plan, setups
 
 
@@ -127,6 +133,59 @@ def annotate(plan: dict) -> dict:
     return plan
 
 
+def setup_dicts(features, setups, faces, bbox) -> list[dict]:
+    """Setups with every feature's position in that setup's own work coordinate system (the CAM frame: Z = tool
+    axis, origin at the stock's lower-left corner on top), so an oblique hole reads as X/Y on its plane plus a
+    depth along the tool axis."""
+    from .camgeo import make_frame
+    F = {f.id: f for f in features}
+    out = []
+    for s in setups:
+        d = s.to_dict()
+        frame = make_frame(s.approach, bbox)
+        z = np.asarray(frame.R[2])
+        d["frame"] = {"x": [round(float(v), 4) for v in frame.R[0]], "y": [round(float(v), 4) for v in frame.R[1]],
+                      "z": [round(float(v), 4) for v in z], "origin": [round(float(v), 3) for v in frame.origin]}
+        pos = []
+        for fid in s.feature_ids:
+            f = F.get(fid)
+            if f is None or faces is None:
+                continue
+            fr = [faces[i] for i in f.face_ids]
+            pts = []
+            if f.kind == "hole":
+                for c in fr:
+                    if c.kind != "cylinder" or c.axis is None or abs(abs(float(np.dot(c.axis, z))) - 1) > 5e-4:
+                        continue
+                    o, ax = np.asarray(c.origin, float), np.asarray(c.axis, float)
+                    loc = [frame.local(o + ax * t) for t in (c.axial or (0.0, 0.0))]
+                    x, y, zt = float(loc[0][0]), float(loc[0][1]), float(max(q[2] for q in loc))
+                    hit = next((p for p in pts if abs(p["x"] - x) < 1e-3 and abs(p["y"] - y) < 1e-3), None)
+                    if hit:
+                        hit["z"] = max(hit["z"], zt)
+                    else:
+                        pts.append({"x": x, "y": y, "z": zt})
+                first = f.dims.get("counterbore_depth") or f.dims.get("length") or 0.0
+                for p in pts:
+                    p["depth"] = round(first, 3)
+                    p["hole_depth"] = f.dims.get("length")
+            else:
+                for c in fr:
+                    q = frame.local(c.centre)
+                    pts.append({"x": float(q[0]), "y": float(q[1]), "z": float(q[2])})
+            for p in pts:
+                for k in ("x", "y", "z"):
+                    p[k] = round(p[k], 3)
+            plane = {"normal": d["approach"], "angle_deg": d["tilt_deg"]}
+            if f.dims.get("normal") is not None:
+                plane["face_normal"] = f.dims["normal"]
+                plane["mill_mode"] = f.dims.get("mill_mode")
+            pos.append({"feature_id": fid, "points": pts, "plane": plane})
+        d["positions"] = pos
+        out.append(d)
+    return out
+
+
 def count_solids(shape) -> int:
     from OCP.TopAbs import TopAbs_SOLID
     from OCP.TopExp import TopExp_Explorer
@@ -166,7 +225,7 @@ def analyze_shape(shape, filename: str, dctx: dict, material: Material, machine:
         "drawing": {"provided": dctx["provided"], "material_text": dctx["material_text"],
                     "callouts": callouts.to_dict()},
         "features": [f.to_dict() for f in features],
-        "setups": [s.to_dict() for s in setups],
+        "setups": setup_dicts(features, setups, faces, bb),
         "plan": annotate(catalog.enrich(plan.to_dict(), material)),
         "dynamic": dynamic_options(features, material, plan),
         "faces": infos,
@@ -281,7 +340,7 @@ def retool(analysis: Analysis, material: Material, machine: str = "standard") ->
     analysis.result["material"] = material.to_dict()
     analysis.result["plan"] = annotate(catalog.enrich(plan.to_dict(), material))
     analysis.result["dynamic"] = dynamic_options(analysis.features, material, plan)
-    analysis.result["setups"] = [s.to_dict() for s in setups]
+    analysis.result["setups"] = setup_dicts(analysis.features, setups, analysis.faces, analysis.result["bbox"])
     return analysis
 
 

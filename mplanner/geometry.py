@@ -210,3 +210,18 @@ class RayCaster:
 def ray_hit(shape, point, direction):
     """Distance and face id of the first face hit from `point` along `direction`, or None."""
     return RayCaster(shape).hit(point, direction)
+
+
+def adjacency(shape) -> dict[int, set[int]]:
+    """Face id -> ids of the faces sharing an edge with it (ids as in face_table)."""
+    from OCP.OCP.collections import IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as EMap
+    from OCP.TopAbs import TopAbs_EDGE
+    fmap = face_map(shape)
+    em = EMap()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, em)
+    out: dict[int, set[int]] = {i: set() for i in range(fmap.Extent())}
+    for k in range(1, em.Extent() + 1):
+        ids = sorted({fmap.FindIndex(f) - 1 for f in em.FindFromIndex(k)} - {-1})
+        for a in ids:
+            out[a].update(b for b in ids if b != a)
+    return out

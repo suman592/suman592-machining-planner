@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import catalog
 
-OpKind = Literal["spot", "drill", "peck_drill", "ream", "thread_mill", "helical_bore", "face", "pocket_rough",
+OpKind = Literal["spot_face", "spot", "drill", "peck_drill", "ream", "thread_mill", "helical_bore", "face", "pocket_rough",
                  "pocket_trochoidal", "slot", "slot_trochoidal", "pocket_finish", "contour_finish", "corner_rest",
                  "chamfer", "ball_finish", "engrave", "special", "external"]
 DRILLING = {"spot", "drill", "peck_drill", "ream"}
@@ -122,7 +122,8 @@ def machines() -> dict[str, MachineProfile]:
 
 
 # ---------------- helpers ----------------
-ACTION_KIND = [("spot", "spot"), ("pre-drill", "drill"), ("flat start", "drill"), ("drill", "drill"), ("ream", "ream"),
+ACTION_KIND = [("spot face", "spot_face"), ("interpolate", "helical_bore"), ("hole mill", "helical_bore"),
+               ("counterbore", "spot_face"), ("face mill", "face"), ("spot", "spot"), ("pre-drill", "drill"), ("flat start", "drill"), ("drill", "drill"), ("ream", "ream"),
                ("thread", "thread_mill"), ("interpolate", "helical_bore"), ("rough", "pocket_rough"),
                ("finish walls", "pocket_finish"), ("slot", "slot"), ("profile", "contour_finish"),
                ("corner", "corner_rest"), ("3+2 finish", "contour_finish"), ("3d finish", "ball_finish"),
@@ -130,7 +131,7 @@ ACTION_KIND = [("spot", "spot"), ("pre-drill", "drill"), ("flat start", "drill")
                ("wire edm", "external")]
 REGIME = {"pocket_rough": "rough", "slot": "rough", "pocket_trochoidal": "rough", "slot_trochoidal": "rough",
           "helical_bore": "semi", "pocket_finish": "finish", "contour_finish": "finish", "corner_rest": "finish",
-          "ball_finish": "finish", "chamfer": "finish", "face": "semi"}
+          "ball_finish": "finish", "chamfer": "finish", "face": "finish", "spot_face": "semi"}
 STRATEGY = {
     "spot": "Spot drill 90°: centre and chamfer the hole edge", "drill": "Drill G81 (single feed to depth)",
     "peck_drill": "Peck drill G83 (full retract, chip clearing)", "ream": "Ream G85 (feed in, feed out)",
@@ -142,7 +143,9 @@ STRATEGY = {
     "corner_rest": "Rest machining of corner radii", "chamfer": "Chamfer contour with 45° tool",
     "ball_finish": "3D finishing: scallop / Z-level by slope", "engrave": "Engrave text (or laser mark)",
     "special": "Special tool: program per tool drawing", "external": "Outside process (wire EDM)",
-    "face": "Face milling",
+    "face": "Face milling: one level, tool axis normal to the face (3+2)",
+    "spot_face": "Spot face / counterbore: plunge a centre-cutting end mill along the hole axis (G82 dwell), "
+                 "then exit through the open side if the spot face breaks out",
 }
 
 
@@ -295,7 +298,12 @@ def _std_op(op_id, setup_id, kind, regime, fid, f, tl, step, machine, warn, tnum
         p.entry = f"helix Ø{round(1.5 * d, 1)} at {p.ramp_deg}° ({src})" if kind == "pocket_rough" else \
             f"from the open end, else ramp {p.ramp_deg}° ({src})"
         p.depth = round(float(depth or 0), 3)
-    elif kind in ("pocket_finish", "contour_finish", "corner_rest", "chamfer", "ball_finish"):
+    elif kind == "spot_face":
+        p.depth = round(float(dims.get("counterbore_depth") or depth or 0), 3)
+        p.ramp_deg, src = ramp_angle(tl)
+        p.entry = "plunge along the hole axis (centre-cutting end mill), 0.3 s dwell"
+        p.coolant = "flood"
+    elif kind in ("pocket_finish", "contour_finish", "corner_rest", "chamfer", "ball_finish", "face"):
         a = tl.get("article") or {}
         p.ap = round(min(depth or d, a.get("apmx") or d), 2) if depth else None
         p.ae = 0.2 if kind != "ball_finish" else round(0.1 * d, 3)

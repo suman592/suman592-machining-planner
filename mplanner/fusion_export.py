@@ -22,9 +22,10 @@ STRATEGY = {
     "pocket_rough": "adaptive", "pocket_trochoidal": "adaptive", "slot": "adaptive", "slot_trochoidal": "adaptive",
     "face": "face", "pocket_finish": "horizontal", "contour_finish": "contour", "corner_rest": "contour",
     "ball_finish": "scallop", "spot": "drill", "drill": "drill", "peck_drill": "drill", "ream": "drill",
-    "helical_bore": "bore", "thread_mill": "thread",
+    "helical_bore": "bore", "thread_mill": "thread", "spot_face": "drill",
 }
-CYCLE = {"spot": "drilling", "drill": "drilling", "peck_drill": "deep-drilling", "ream": "reaming"}
+CYCLE = {"spot": "drilling", "drill": "drilling", "peck_drill": "deep-drilling", "ream": "reaming",
+         "spot_face": "counter-boring"}
 COOLANT = {"flood": "flood", "mist": "mist", "air": "air", "through": "flood through tool", "off": "disabled"}
 
 
@@ -74,11 +75,11 @@ def _params(o) -> dict:
         out["tool_feedPlunge"] = max(1, int(p.vf * (1.0 if o.kind in DRILLING else 0.5)))
         out["tool_feedEntry"] = max(1, int(p.vf * 0.7)) if o.kind not in DRILLING else p.vf
     out["tool_coolant"] = COOLANT.get(p.coolant, "flood")
-    if o.kind in DRILLING:
+    if o.kind in DRILLING or o.kind == "spot_face":
         out["cycleType"] = CYCLE[o.kind]
         if o.kind == "peck_drill" and p.peck:
             out["incrementalDepth"] = p.peck
-        out["drillTipThroughBottom"] = True
+        out["drillTipThroughBottom"] = o.kind != "spot_face"
     elif STRATEGY.get(o.kind) == "adaptive":
         if p.ae:
             out["optimalLoad"] = p.ae
@@ -122,7 +123,7 @@ def payload(plan, paths, result) -> dict:
             ops.append({"id": o.id, "kind": o.kind, "strategy": strat, "name": f"{o.id} {o.kind.replace('_', ' ')}",
                         "needs_data": bool(o.needs_data), "tool": _tool(o.tool, o.params.coolant),
                         "params": _params(o),
-                        "holes": _holes(o, pa, fr, float(d or o.tool.dia)) if o.kind in DRILLING | {"helical_bore", "thread_mill"} else [],
+                        "holes": _holes(o, pa, fr, float(d or o.tool.dia)) if o.kind in DRILLING | {"helical_bore", "thread_mill", "spot_face"} else [],
                         "top_z": 0.0, "bottom_z": None})
         setups.append({"id": s.id, "name": f"{s.id} {s.name}", "x_axis": fr.R[0].round(6).tolist(),
                        "y_axis": fr.R[1].round(6).tolist(), "z_axis": fr.R[2].round(6).tolist(),

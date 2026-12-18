@@ -37,16 +37,58 @@ def _name(a, tilt):
 
 
 DRIVERS = {"hole", "slot", "floor", "inclined_floor", "taper", "undercut"}
+SAME_DEG = 2.0          # tool axes closer than this are one setup
+WALL_TOL = 0.035        # |axis · normal| below this: the plane contains the axis (a wall in that setup)
+WALL_MAX_H = 25.0       # tallest wall (along the tool axis) side-milled instead of face-milled in a 3+2 setup
+SMALL_FACE = 15.0       # mm² per face: a bevel this small never gets its own setup (chamfer / ball from a setup)
+
+
+def _extent_along(f, a) -> float:
+    bb = f.dims.get("bbox")
+    if not bb:
+        return 0.0
+    c = np.array([[bb[i], bb[j], bb[k]] for i in (0, 3) for j in (1, 4) for k in (2, 5)]) @ a
+    return float(c.max() - c.min())
+
+
+def _place_plane(f, a, clusters):
+    """Decide how a flat angled face is machined: on its own normal (face milling, 3+2), or as a wall side-milled
+    from a setup whose tool axis lies in its plane. Returns the cluster it joins, or None for a new one."""
+    for c in clusters:
+        if math.degrees(math.acos(min(1.0, float(a @ c["a"])))) < SAME_DEG:
+            f.dims["mill_mode"] = "face"
+            return c
+    walls = [c for c in clusters if c.get("driver") and abs(float(a @ c["a"])) < WALL_TOL
+             and _extent_along(f, c["a"]) <= WALL_MAX_H]
+    if walls:
+        c = max(walls, key=lambda c: (c["tilt"] < 0.5, c["score"]))
+        f.dims["mill_mode"] = "wall"
+        f.dims["wall_height"] = round(_extent_along(f, c["a"]), 2)
+        return c
+    per_face = (f.dims.get("area") or 0.0) / max(1, f.qty)
+    if clusters and per_face < SMALL_FACE:
+        c = max(clusters, key=lambda c: float(a @ c["a"]))
+        f.dims["mill_mode"] = "chamfer"
+        return c
+    f.dims["mill_mode"] = "face"
+    return None
 
 
 def plan_setups(features, edm_ids=frozenset()) -> list[Setup]:
     clusters = []
-    ordered = sorted(features, key=lambda f: f.kind not in DRIVERS)
+    ordered = sorted(features, key=lambda f: (f.kind not in DRIVERS, -(f.dims.get("area") or 0.0)))
     for f in ordered:
         if f.kind in SKIP or f.id in edm_ids:
             continue
         a = np.asarray(f.approach, float)
         a = a / np.linalg.norm(a)
+        if f.kind == "angled_face":
+            c = _place_plane(f, a, clusters)
+            if c is not None:
+                c["ids"].append(f.id)
+            else:
+                clusters.append({"a": a, "ids": [f.id], "score": 1, "tilt": tilt_from_principal(a), "driver": True})
+            continue
         if f.kind not in DRIVERS and tilt_from_principal(a) > 0.5:
             # minor features ride along with the closest existing setup (or the nearest principal direction)
             if clusters:
@@ -56,12 +98,14 @@ def plan_setups(features, edm_ids=frozenset()) -> list[Setup]:
             p = max((np.array(v, float) for v in NAMES), key=lambda v: float(a @ v))
             a = p
         for c in clusters:
-            if math.degrees(math.acos(min(1.0, float(a @ c["a"])))) < 2.0:
+            if math.degrees(math.acos(min(1.0, float(a @ c["a"])))) < SAME_DEG:
                 c["ids"].append(f.id)
                 c["score"] += 3 if f.kind == "hole" and f.dims.get("toleranced") else 1
+                c["driver"] = c.get("driver") or f.kind in DRIVERS
                 break
         else:
-            clusters.append({"a": a, "ids": [f.id], "score": 3 if f.kind == "hole" and f.dims.get("toleranced") else 1})
+            clusters.append({"a": a, "ids": [f.id], "score": 3 if f.kind == "hole" and f.dims.get("toleranced") else 1,
+                             "tilt": tilt_from_principal(a), "driver": f.kind in DRIVERS})
     for c in clusters:
         c["tilt"] = tilt_from_principal(c["a"])
     clusters.sort(key=lambda c: (c["tilt"] > 0.5, -c["score"], -c["a"][1]))

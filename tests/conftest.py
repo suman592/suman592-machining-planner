@@ -230,3 +230,34 @@ def asm_plain_solids(tmp_path):
     b.Add(c, cut(box(0, 0, 0, 30, 10, 30), cyl((15, -1, 15), (0, 1, 0), 2.5, 12)))
     b.Add(c, box(40, 0, 0, 10, 10, 10))
     return write_step(c, tmp_path / "two_solids.step")
+
+
+def rotated_box(x, y, z, dx, dy, dz, axis, deg, about):
+    """A box rotated `deg` about `axis` through point `about` (for cutting bevels at an angle)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Ax1, gp_Trsf
+    t = gp_Trsf()
+    t.SetRotation(gp_Ax1(gp_Pnt(*about), gp_Dir(*axis)), math.radians(deg))
+    return BRepBuilderAPI_Transform(box(x, y, z, dx, dy, dz), t, True).Shape()
+
+
+@pytest.fixture
+def part_45_spotface(tmp_path):
+    """Block 60 (X) x 20 (Y) x 30 (Z), Y up, like the cutting block:
+    - a 45° bevel on the +X/+Y edge (plane x + y = 70, normal (1,1,0)/√2), 14.1 wide, full length in Z;
+    - on it a Ø3.30 through hole normal to the bevel with a Ø5.00 ↓1.50 spot face that breaks out into the top
+      face (an open spot face), centred at (50.3, 19.7, 15);
+    - a second 45° bevel on the +X/+Z edge (plane x + z = 84, normal (1,0,1)/√2): its normal is square to Y, so
+      it is a wall that can be side-milled from the top;
+    - a vertical Ø6 through hole from the top at (20, -, 15) so the Top setup exists."""
+    s = box(0, 0, 0, 60, 20, 30)
+    # cut away x + y > 70: a big box rotated 45° about Z, its face on the bevel plane
+    s = cut(s, rotated_box(50, 20, -10, 40, 40, 50, (0, 0, 1), -45, (50, 20, 0)))
+    s = cut(s, rotated_box(54, -10, 30, 40, 40, 40, (0, 1, 0), 45, (54, 0, 30)))
+    n = (1 / math.sqrt(2), 1 / math.sqrt(2), 0)
+    c = (50.3, 19.7, 15.0)
+    down = tuple(-v for v in n)
+    s = cut(s, cyl(tuple(c[i] + 5 * n[i] for i in range(3)), down, 1.65, 40))       # Ø3.3 along -n
+    s = cut(s, cyl(tuple(c[i] + 5 * n[i] for i in range(3)), down, 2.5, 5 + 1.5))   # Ø5 ↓1.5 below the bevel
+    s = cut(s, cyl((20, -1, 15), (0, 1, 0), 3, 22))
+    return write_step(s, tmp_path / "bevel_spotface.step")

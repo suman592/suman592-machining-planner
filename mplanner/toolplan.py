@@ -248,12 +248,26 @@ def recommend(features, material, master: dict, part_bbox=None, machine: str = "
                         f"the designer for R ≥ {max(1.5, h / 16):.1f}. " + note).strip()
             add(f, action, R.add("Finishing end mill" if vertical else "Corner-radius end mill", sel, why,
                                  "Wire / sinker EDM" if action != "Corner finish" else "Ball-nose 3D finish", CHART), note)
+        elif f.kind == "angled_face" and f.dims.get("mill_mode") == "face":
+            reach = G.reach(f, 2)
+            sel = S.mill("Peripheral", 20, 1.0, reach, purpose="3+2 face milling")
+            add(f, "3+2 face mill (tool normal to the face)",
+                R.add("Facing end mill", sel, f"{f.dims.get('angle_deg', 0):.0f}° face machined flat with the tool axis "
+                      "normal to it (3+2 tilt)", "Side-mill as a wall if a setup axis lies in the plane", CHART),
+                special_note(sel))
+        elif f.kind == "angled_face" and f.dims.get("mill_mode") == "chamfer":
+            add(f, f"Chamfer {f.dims.get('angle_deg', 0):.0f}° bevel (small face, from the nearest setup)",
+                R.plain("Chamfer mill 90° / ball nose", 6, "SC chamfer mill or ball-nose end mill – check catalogue",
+                        "short", f"{f.dims.get('area', 0) / max(1, f.qty):.1f} mm² faces: too small for their own 3+2 "
+                        "setup; a chamfer mill (or a ball nose in 3D) makes them from the closest setup",
+                        "3+2 face mill along the face normal", CHECK))
         elif f.kind in ("convex_radius", "angled_face", "wall"):
             h = G.height(f, 10)
             reach = G.reach(f, h)
             dmax = 12 if h <= 30 else 20
             sel = S.mill("Peripheral", dmax, min(h, 4 * dmax), reach, purpose="profile / wall finishing")
-            add(f, "Profile finish" if f.kind != "angled_face" else "3+2 finish",
+            add(f, "Profile finish" if f.kind != "angled_face" else
+                f"Profile finish ({f.dims.get('angle_deg', 0):.0f}° wall, side milling)",
                 R.add("Finishing end mill", sel, f"Wall {h:.1f} high: one-pass finish needs APMX ≥ {min(h, 4 * dmax):.1f}",
                       "Step-down finishing", CHART), special_note(sel))
         elif f.kind == "face":
@@ -310,6 +324,9 @@ def _hole_steps(d) -> list[dict]:
     return st
 
 
+INCLINED_DEG = 5.0   # entry face more than this off square to the hole axis: inclined entry
+
+
 def _hole(f, d, S, G, R, add, special_note, plan):
     dia, length, through = d["diameter"], d["length"], d.get("through", False)
     steps = _hole_steps(d)
@@ -317,7 +334,28 @@ def _hole(f, d, S, G, R, add, special_note, plan):
     total = max(s["depth"] for s in steps) if stepped else length
     entry_off = max(G.reach(f, total) - total, 0.0) if d.get("bbox") else 0.0
 
-    if d.get("tilt_deg", 0) > 0.5 and not stepped:
+    ep = d.get("entry_plane")
+    inclined_entry = (ep["angle_deg"] > INCLINED_DEG) if ep else d.get("tilt_deg", 0) > 0.5
+    mouth = max(steps[1:], key=lambda s: s["dia"]) if stepped else None
+    # a shallow spot face (≤ ½ Ø) that is open or sits on an inclined face is milled first; a deep counterbore
+    # keeps the pilot hole first
+    spot_first = bool(mouth and mouth.get("flat", True) and mouth["depth"] <= 0.5 * mouth["dia"]
+                      and (d.get("spot_face_open") or inclined_entry))
+    if spot_first:
+        # spot face before drilling: it makes the flat square to the hole axis that the drill then starts on
+        D, L = mouth["dia"], mouth["depth"]
+        plunge = S.mill("Plunge", D, L, L + entry_off, dc_min=D - 0.005, purpose=f"spot face Ø{D:g}")
+        if not (plunge["status"] == "standard" and abs(plunge["dia"] - D) <= 0.005):
+            plunge = S.mill("Helical Plunge", 0.8 * D, L, L + entry_off, dc_min=0.4 * D, purpose=f"spot face Ø{D:g}")
+        why = ("the spot face breaks out to the side" if d.get("spot_face_open") else
+               f"the hole meets its face at {ep['angle_deg']:.0f}°" if ep else "inclined entry")
+        add(f, f"Spot face Ø{D:g} ↓{L:g} (mill first, normal to the hole)",
+            R.add("End mill, centre-cutting", plunge, f"Spot face Ø{D:g} ↓{L:g} milled first along the hole axis: "
+                  f"{why}, so the drill starts on a flat square face", "Counterbore after drilling", CHART),
+            special_note(plunge))
+        steps = [x for x in steps if x is not mouth]
+        inclined_entry = False
+    if inclined_entry and not stepped:
         sel = S.drill(dia, 1.0)
         fam = [r for r in S.drills if r["family"] == "WTX 180°" and abs(r["dc"] - dia) <= 0.005]
         if fam:
@@ -362,7 +400,7 @@ def _hole(f, d, S, G, R, add, special_note, plan):
             R.add("SC drill to size", sel, f"Ø{dia:g}{' ' + d['tolerance'] if d.get('tolerance') else ''} through "
                   f"{pilot_depth:.1f}" + (" – the smallest step is drilled first, the larger steps follow" if stepped else ""),
                   "—", CAT), special_note(sel))
-    if not stepped:
+    if not stepped or len(steps) < 2:
         return
 
     # 2) the larger steps, inside → out

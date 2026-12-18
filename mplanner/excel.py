@@ -264,6 +264,29 @@ def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | Non
         tl.add_data_validation(dv)
         dv.add(f"U5:U{4 + len(trows)}")
 
+    sp = wb.create_sheet("Setup Positions")
+    _title(sp, "Feature positions per setup",
+           "X / Y / Z in each setup's work coordinate system: Z = tool axis, origin at the stock's lower-left corner "
+           "on top. Oblique features read as positions on their own plane.")
+    feats = {f["id"]: f for f in result["features"]}
+    mode_txt = {"face": "Face mill (tool normal)", "wall": "Side mill (wall)", "chamfer": "Chamfer mill / ball"}
+    prow = []
+    for st in result["setups"]:
+        axis = ", ".join(f"{v:.3f}" for v in st["approach"])
+        for pos in st.get("positions", []):
+            f = feats.get(pos["feature_id"], {})
+            d = f.get("dims", {})
+            how = mode_txt.get(d.get("mill_mode"), "")
+            if d.get("entry_plane"):
+                how = f"Entry face {d['entry_plane']['angle_deg']:.1f}° off square" + \
+                      ("; open spot face, mill first" if d.get("spot_face_open") else "")
+            for k, pt in enumerate(pos["points"][:40]):
+                prow.append((st["id"], st["name"], axis, st["tilt_deg"], pos["feature_id"], f.get("label"),
+                             k + 1, pt["x"], pt["y"], pt["z"], pt.get("depth"), how or None))
+    _table(sp, 4, ["Setup", "Setup name", "Tool axis (model X, Y, Z)", "Tilt (°)", "Feature", "Description", "Point",
+                   "X (mm)", "Y (mm)", "Z (mm)", "Depth ↓ (mm)", "How"], prow,
+           [8, 30, 22, 8, 8, 44, 6, 10, 10, 10, 11, 40])
+
     sd = wb.create_sheet("Surface Dimensions")
     _title(sd, "Surface dimensions measured from the model", "Identical surfaces grouped (Qty) – same text as the 3D hover")
     agg = OrderedDict()

@@ -171,17 +171,24 @@ def recommend(features, material: Material, machine: str = "standard", part_bbox
         d = f.dims
         if f.kind == "hole":
             dia, ld = d["diameter"], d.get("l_over_d", 1)
+            ep = d.get("entry_plane")
+            inclined = (ep["angle_deg"] > 5.0) if ep else d.get("tilt_deg", 0) > 0.5
             if "counterbore_diameter" in d:
                 cb = d["counterbore_diameter"]
                 em = _std_below(cb * 0.7) or 1
                 fam, alt = _series("ramp", grp, fam1)
-                add(f, "Interpolate counterbore", R.get("End mill, centre-cutting", em, fam, f"≥ {d['counterbore_depth'] + 1:.0f} mm",
-                    f"Helical interpolation of Ø{cb:.2f} ↓{d['counterbore_depth']:.2f}", alt, conf))
-            elif d.get("tilt_deg", 0) > 0.5:
+                first = (d.get("spot_face_open") or inclined) and d["counterbore_depth"] <= 0.5 * cb
+                add(f, f"Spot face Ø{cb:g} ↓{d['counterbore_depth']:g} (mill first, normal to the hole)" if first
+                    else "Interpolate counterbore", R.get("End mill, centre-cutting", em, fam,
+                                                           f"≥ {d['counterbore_depth'] + 1:.0f} mm",
+                    f"Helical interpolation of Ø{cb:.2f} ↓{d['counterbore_depth']:.2f}" +
+                    (" along the hole axis, before drilling, so the drill starts on a square flat" if first else ""),
+                    alt, conf))
+            elif inclined:
                 add(f, "Flat start", R.get("Flat-bottom / inclined-entry drill", round(dia - 0.1, 2) if d.get("toleranced") else dia,
                     "WTX-180", "short", "Inclined entry: WTX-180 is made for inclined surfaces up to 45° and flat-bottomed holes",
                     "Spotface with an end mill", CHECK))
-            if not (d.get("tilt_deg", 0) > 0.5 and "counterbore_diameter" not in d):
+            if not (inclined and "counterbore_diameter" not in d):
                 add(f, "Spot", R.get("Spot drill 90°", 6, "SC spot drill 90°", "short", "Locates the drill and makes the entry chamfer",
                     "WTX-180 start", CAT))
             ream = d.get("toleranced") and _tol_band(d.get("tolerance")) < 0.1 and dia <= 20
@@ -240,9 +247,19 @@ def recommend(features, material: Material, machine: str = "standard", part_bbox
                 continue
             fam, alt = _series("finish", grp, fam1) if em >= 3 else ("Micro", "—")
             add(f, "Corner finish", R.get("Finishing end mill", em, fam, "≥ 6", f"Concave R{r:.2f} needs Ø ≤ {2 * r:.2f}", alt, conf))
+        elif f.kind == "angled_face" and d.get("mill_mode") == "chamfer":
+            add(f, f"Chamfer {d.get('angle_deg', 0):.0f}° bevel (small face, from the nearest setup)",
+                R.get("Chamfer mill 90° / ball nose", 6, "SC chamfer mill – check catalogue", "short",
+                      "Small bevel: chamfer mill from the closest setup instead of its own 3+2 setup",
+                      "3+2 face mill along the face normal", CHECK))
+        elif f.kind == "angled_face" and d.get("mill_mode") == "face":
+            fam, alt = _series("face", grp, fam1)
+            add(f, "3+2 face mill (tool normal to the face)", R.get("Facing end mill, torus", 10, fam, "short",
+                f"{d.get('angle_deg', 0):.0f}° face milled flat with the tool axis normal to it", alt, conf))
         elif f.kind in ("convex_radius", "angled_face", "wall"):
             fam, alt = _series("finish", grp, fam1)
-            add(f, "Profile finish" if f.kind != "angled_face" else "3+2 finish",
+            add(f, "Profile finish" if f.kind != "angled_face" else
+                f"Profile finish ({d.get('angle_deg', 0):.0f}° wall, side milling)",
                 R.get("Finishing end mill", 6, fam, "≥ 16", "Outer profile / walls", alt, conf))
         elif f.kind == "face":
             fam, alt = _series("face", grp, fam1)

@@ -253,8 +253,25 @@ function evBlock(e) {
 
 const chip = (k, l) => `<button data-key="${esc(k)}">${esc(l)}</button>`;
 function dimsTable(d) {
-  return Object.entries(d).filter(([k, v]) => !['bbox','facing','faces'].includes(k) && v !== null && v !== false && !(Array.isArray(v) && !v.length))
+  return Object.entries(d).filter(([k, v]) => !['bbox','facing','faces','normal','entry_plane','mill_mode','steps','area'].includes(k) && v !== null && v !== false && !(Array.isArray(v) && !v.length) && !(typeof v === 'object' && !Array.isArray(v)))
     .map(([k, v]) => `<dt>${esc(k.replace(/_/g, ' '))}</dt><dd>${esc(typeof v === 'number' ? +v.toFixed(3) : Array.isArray(v) ? v.join(', ') : v)}</dd>`).join('');
+}
+const MILL_MODE = {face: 'face-milled flat, tool normal to the face (3+2)', wall: 'side-milled as a wall (tool axis lies in the face)',
+  chamfer: 'small bevel: chamfer mill / ball nose from this setup'};
+function planeRows(f, st) {
+  const v = a => a.map(x => (+x).toFixed(3)).join(', ');
+  let h = '';
+  if (st) h += `<dt>Tool axis</dt><dd>${v(st.approach)}${st.tilt_deg > 0.5 ? ` · ${(+st.tilt_deg).toFixed(1)}° tilt (3+2)` : ''}</dd>`;
+  const d = f.dims;
+  if (d.normal) h += `<dt>Face normal</dt><dd>${v(d.normal)}${d.mill_mode ? '<br>' + esc(MILL_MODE[d.mill_mode] || d.mill_mode) : ''}</dd>`;
+  if (d.entry_plane) h += `<dt>Entry face</dt><dd>${(+d.entry_plane.angle_deg).toFixed(1)}° off square to the hole axis${d.entry_plane.angle_deg > 5 ? ' – inclined entry' : ''}</dd>`;
+  if (d.spot_face_open) h += `<dt>Spot face</dt><dd>open to the side – milled first, cutter exits through the open side</dd>`;
+  const pos = st && st.positions ? st.positions.find(p => p.feature_id === f.id) : null;
+  if (pos && pos.points.length) {
+    const pts = pos.points.slice(0, 6).map(p => `X ${p.x.toFixed(3)} · Y ${p.y.toFixed(3)} · Z ${p.z.toFixed(3)}${p.depth != null ? ` · ↓${(+p.depth).toFixed(2)}` : ''}`);
+    h += `<dt>Position (${esc(st.id)} WCS)</dt><dd style="font-variant-numeric:tabular-nums">${pts.map(esc).join('<br>')}${pos.points.length > 6 ? `<br>+${pos.points.length - 6} more` : ''}</dd>`;
+  }
+  return h;
 }
 function showCard(key) {
   const [ty, id] = key.split(':'); let h = '';
@@ -268,7 +285,7 @@ function showCard(key) {
     const steps = stepsOf(id);
     const pin = pinned ? `<div style="margin:6px 0;padding:8px 10px;border-radius:7px;background:light-dark(#fff6e0,#2b2412);border-left:3px solid var(--amber)"><b>Picked surface: ${esc(pinned.big)}</b>${pinned.lines.map(l => `<div style="font-size:13px">${esc(l)}</div>`).join('')}${pinned.call ? `<div style="font-size:13px;color:var(--red)">${esc(pinned.call)}</div>` : ''}</div>` : '';
     h = `<h2><span class="k">${esc(id)}</span>${esc(f.label)}</h2><div class="sub">${esc(f.kind.replace('_', ' '))}${f.qty > 1 ? ' · ' + f.qty + ' places' : ''}</div>${pin}
-      <dl>${dimsTable(f.dims)}<dt>Setup</dt><dd class="chips">${st ? chip('o:' + st.id, st.id + ' ' + st.name) : '–'}</dd>
+      <dl>${dimsTable(f.dims)}<dt>Setup</dt><dd class="chips">${st ? chip('o:' + st.id, st.id + ' ' + st.name) : '–'}</dd>${planeRows(f, st)}
       ${DYNF[id] ? `<dt>Dynamic</dt><dd class="chips">${DYNF[id].map(d => chip('d:' + d, d + ' trochoidal option')).join('')}</dd>` : ''}
       <dt>Steps</dt><dd>${steps.map(s => `<div>${esc(s.action)} → <button class="lnk" data-key="t:${esc(s.tool.id)}" style="border:0;background:none;color:var(--red);padding:0">${esc(s.tool.id)}</button> ${esc(s.tool.family)}</div>`).join('') || '–'}</dd></dl>
       ${OFF ? '' : `<form class="fix" id="fix"><select id="fixField"><option value="label">Name</option><option value="kind">Feature type</option><option value="tool">Tool</option><option value="note">Note</option></select><input id="fixVal" placeholder="Correction"><button class="hbtn">Save</button></form>`}`;
