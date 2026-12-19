@@ -41,6 +41,12 @@ class MachineProfile(BaseModel):
     coolant: dict[str, str] = Field(default_factory=lambda: {"flood": "M8", "mist": "M7", "air": "M7",
                                                              "through": "M8", "off": "M9"})
     controller: str = "Fanuc"
+    power_kw: float | None = None    # continuous (S1) spindle power
+    torque_nm: float | None = None   # continuous (S1) spindle torque
+    eff: float = 0.8                 # spindle efficiency
+    table_load_kg: float | None = None
+    generic: bool = False            # True: class values, not the customer's nameplate
+    shop: str | None = None          # customer / shop the machine belongs to
 
 
 class ToolRef(BaseModel):
@@ -90,6 +96,7 @@ class Operation(BaseModel):
     needs_data: bool = False
     notes: list[str] = Field(default_factory=list)
     alternative_of: str | None = None
+    physics: dict | None = None
 
 
 class SetupPlan(BaseModel):
@@ -116,9 +123,19 @@ class MachiningPlan(BaseModel):
 MACHINES_FILE = pathlib.Path(__file__).parent / "data" / "machines.yaml"
 
 
+CUSTOM_MACHINES: list[dict] = []     # the customers' own machines, imported by the owner (private store)
+
+
+def set_custom_machines(rows: list[dict] | None) -> None:
+    CUSTOM_MACHINES[:] = list(rows or [])
+
+
 def machines() -> dict[str, MachineProfile]:
     raw = yaml.safe_load(MACHINES_FILE.read_text(encoding="utf-8"))
-    return {m["id"]: MachineProfile(**m) for m in raw["machines"]}
+    out = {m["id"]: MachineProfile(**m) for m in raw["machines"]}
+    for m in CUSTOM_MACHINES:
+        out[m["id"]] = MachineProfile(**m)
+    return out
 
 
 # ---------------- helpers ----------------
@@ -261,14 +278,68 @@ def build_plan(result: dict, machine_id: str = "vmc_bt40_3ax", prefer_dynamic: b
                     op = _dynamic_op(op_id, st["id"], dyn, machine, warn, tnum, len(tnum) + int(dyn["id"][2:]))
                 else:
                     op = _std_op(op_id, st["id"], kind, regime, fid, f, tl, step, machine, warn, tnum)
+                apply_physics(op, machine, result["material"], warn)
                 sp.operations.append(op)
         setups.append(sp)
     plan = MachiningPlan(part=result["file"], material=result["material"], machine=machine, setups=setups, warnings=warn)
+    derated = [o.id for s in setups for o in s.operations if o.physics and o.physics["status"] == "derated"]
+    if derated:
+        gen = " (generic machine class: enter the nameplate power and torque for exact limits)" if machine.generic else ""
+        plan.notes.append(f"Physics: {len(derated)} operation(s) cut lighter to keep spindle load ≤ 70 % and tool "
+                          f"deflection within limit{gen}: {', '.join(derated[:8])}{' …' if len(derated) > 8 else ''}.")
     missing = sum(1 for s in setups for o in s.operations if o.needs_data)
     if missing:
         plan.notes.append(f"{missing} operation(s) need cutting data (no catalogue values for this tool/material): "
                           "enter Vc and fz / f in the CAM tab; they are left out of the G-code until then.")
     return plan
+
+
+MILLING_PHYS = {"pocket_rough", "slot", "pocket_trochoidal", "slot_trochoidal", "pocket_finish", "contour_finish",
+                "corner_rest", "face", "chamfer"}
+AE_ADJUSTABLE = {"pocket_rough", "pocket_trochoidal", "face"}
+
+
+def apply_physics(op: Operation, machine: MachineProfile, material: dict, warn: list) -> None:
+    """Measure the operation (chip thickness, force, power, torque, deflection) against the machine and the tool,
+    and derate ap / ae / f when a limit is exceeded. Never adds cutting data that the catalogue did not give."""
+    from . import physics
+    from .materials import library
+    p, t = op.params, op.tool
+    sub = (library()["subgroups"].get(material.get("subgroup") or "") or {})
+    if material.get("status") != "resolved" or not sub.get("kc11") or not p.vc:
+        return
+    mach = {"power_kw": machine.power_kw, "torque_nm": machine.torque_nm, "eff": machine.eff}
+    try:
+        if op.kind in MILLING_PHYS and p.fz and t.flutes and p.ap:
+            ae = p.ae or (t.dia if op.kind in ("slot", "slot_trochoidal") else None)
+            if not ae:
+                return
+            stick = t.stickout or ((t.flute_length or 2 * t.dia) + 3)
+            r = physics.check_milling(dict(kc11=sub["kc11"], mc=sub["mc"], dia=t.dia, z=t.flutes, vc=p.vc, fz=p.fz,
+                                           ap=p.ap, ae=ae), mach, stick, op.regime, material.get("iso"),
+                                      ap_min=min(p.ap, max(0.2, 0.05 * t.dia)), ae_adjustable=op.kind in AE_ADJUSTABLE)
+            if r["status"] == "derated":
+                p.ap = r["ap"]
+                if p.ae:
+                    p.ae = r["ae"]
+        elif op.kind in ("drill", "peck_drill") and (p.f_rev or (p.fz and t.flutes)):
+            f = p.f_rev or p.fz * (t.flutes or 2)
+            r = physics.check_drilling(dict(kc11=sub["kc11"], mc=sub["mc"], dia=t.dia, vc=p.vc, f_rev=f), mach, op.regime)
+            if r["status"] == "derated":
+                p.f_rev = r["f_rev"]
+                if p.n:
+                    p.vf = int(round(r["f_rev"] * p.n))
+        else:
+            return
+    except (ValueError, ZeroDivisionError):
+        return
+    r["machine_generic"] = machine.generic
+    op.physics = r
+    for nt in r["notes"]:
+        op.notes.append(f"Physics: {nt}")
+    for w in r["warnings"]:
+        op.notes.append(w)
+        warn.append(f"{op.id}: {w}")
 
 
 def _std_op(op_id, setup_id, kind, regime, fid, f, tl, step, machine, warn, tnum) -> Operation:

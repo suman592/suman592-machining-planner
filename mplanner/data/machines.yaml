@@ -1,5 +1,6 @@
 # Generic machine classes. Replace with the customer's machine data (nameplate) when known.
 # accel / junction_dev / tool_change_s drive the realistic cycle-time estimate.
+# power_kw / torque_nm: continuous (S1) spindle rating; generic class values (rule of thumb), not a nameplate.
 machines:
   - id: vmc_bt40_3ax
     name: "VMC 3-axis, BT40 (typical 850 class)"
@@ -11,6 +12,9 @@ machines:
     max_rapid: 30000
     tool_slots: 24
     max_tool_length: 250
+    power_kw: 11
+    torque_nm: 70
+    generic: true
     accel: 3000          # mm/s² (≈0.3 g)
     junction_dev: 0.02
     tool_change_s: 5
@@ -25,6 +29,9 @@ machines:
     max_rapid: 40000
     tool_slots: 30
     max_tool_length: 250
+    power_kw: 15
+    torque_nm: 70
+    generic: true
     accel: 5000          # mm/s² (≈0.5 g)
     junction_dev: 0.02
     tool_change_s: 7
@@ -39,6 +46,9 @@ machines:
     max_rapid: 50000
     tool_slots: 21
     max_tool_length: 200
+    power_kw: 5.5
+    torque_nm: 35
+    generic: true
     accel: 10000         # mm/s² (≈1 g, tapping-centre class)
     junction_dev: 0.02
     tool_change_s: 1.5
