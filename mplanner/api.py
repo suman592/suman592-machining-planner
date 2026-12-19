@@ -55,6 +55,12 @@ class Days(BaseModel):
     days: int = 365
 
 
+class AcceptIn(BaseModel):
+    code: str
+    reason: str
+    machine: str | None = None
+
+
 class CamRequest(BaseModel):
     machine: str = "vmc_bt40_3ax"
     dynamic: bool = True
@@ -308,6 +314,32 @@ def create_app(store: JobStore | None = None) -> FastAPI:
         await asyncio.to_thread(data.import_guide, gd)
         store.by_key.clear()
         return data.status()
+    @app.get("/api/admin/machines/template")
+    def machines_template():
+        from . import shopmachines
+        return Response(shopmachines.template(), media_type="application/vnd.openxmlformats-officedocument."
+                        "spreadsheetml.sheet", headers={"Content-Disposition":
+                                                        'attachment; filename="machine_profiles_template.xlsx"'})
+
+    @app.post("/api/admin/data/machines")
+    async def data_machines(file: UploadFile = File(...)):
+        """The customers' machines (nameplate power / torque / travel) from the filled template."""
+        from . import shopmachines
+        raw = await file.read()
+        if len(raw) > 5 * 1024 * 1024:
+            raise HTTPException(400, "The file is larger than 5 MB.")
+        try:
+            rows = await asyncio.to_thread(shopmachines.parse, raw)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        await asyncio.to_thread(data.import_machines, rows)
+        return data.status()
+
+    @app.delete("/api/admin/data/machines")
+    async def data_machines_clear():
+        await asyncio.to_thread(data.import_machines, [])
+        return data.status()
+
     @app.post("/api/admin/data/master")
     async def data_master(scd: UploadFile | None = File(None), endmills: UploadFile | None = File(None),
                           silverline: UploadFile | None = File(None), advisor: UploadFile | None = File(None)):
@@ -457,6 +489,30 @@ def create_app(store: JobStore | None = None) -> FastAPI:
         return {"machines": [m.model_dump() for m in _machines().values()], "ai_available": aistrategy.available(),
                 "ocl3d": ocl3d.available()}
 
+    def _assessment(j, machine_id):
+        from . import assess
+        M = _machines()
+        if machine_id and machine_id not in M:
+            raise HTTPException(400, "Unknown machine profile.")
+        a = assess.assess(j.analysis.result, M.get(machine_id) if machine_id else None)
+        j.analysis.result["assessment"] = a
+        return a
+
+    @app.get("/api/jobs/{job_id}/assessment")
+    def assessment_get(job_id: str, machine: str | None = None):
+        return _assessment(part_only(done_or_409(job_id)), machine)
+
+    @app.post("/api/jobs/{job_id}/assessment/accept")
+    def assessment_accept(job_id: str, body: AcceptIn, request: Request):
+        from . import assess
+        j = part_only(done_or_409(job_id))
+        u = request.state.user
+        try:
+            assess.accept(j.analysis.result, body.code, body.reason, (u or {}).get("name", ""))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return _assessment(j, body.machine)
+
     @app.post("/api/jobs/{job_id}/cam")
     async def cam_start(job_id: str, body: CamRequest, request: Request):
         j = part_only(done_or_409(job_id))
@@ -464,6 +520,10 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             raise HTTPException(409, "This analysis came from the cache without its model: upload the file again.")
         if body.machine not in _machines():
             raise HTTPException(400, "Unknown machine profile.")
+        a = _assessment(j, body.machine)
+        if a["status"] == "Blocked":
+            raise HTTPException(409, "Blocked: " + "; ".join(i["title"] for i in a["issues"]
+                                                             if i["severity"] == "critical") + ". Fix this first.")
         if j.cam is not None and j.cam.status == "running":
             return j.cam.summary()
         j.cam = CamRun(body.machine, body.dynamic, body.ai, body.note[:1000])

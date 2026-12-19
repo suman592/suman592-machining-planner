@@ -59,6 +59,14 @@ th{color:var(--mute);font-weight:600;font-size:12px}
         <label>SC Advisor workbook (.xlsx)<input id="mAdv" type="file" accept=".xlsx"></label>
         <button id="mBtn" type="button">Import master data</button>
       </div>
+      <h3 style="margin:18px 0 6px;font-size:15px">Customer machines (spindle power, torque, travel)</h3>
+      <p style="margin:0 0 8px;color:#5d6670;font-size:14px">The planner keeps every cut at ≤ 70 % of the spindle's continuous power and torque and checks tool deflection. Without your data it uses generic machine classes. Download the template, enter one machine per row from the nameplate, and upload it; the machines then appear in the CAM tab's machine list. A new upload replaces the previous sheet.</p>
+      <div class="row">
+        <a class="ghost" id="mcTpl" href="/api/admin/machines/template" style="align-self:flex-end;padding:8px 12px;border:1px solid #ccd;border-radius:6px;text-decoration:none;color:inherit">Download template (.xlsx)</a>
+        <label>Filled machine sheet (.xlsx)<input id="mcFile" type="file" accept=".xlsx"></label>
+        <button id="mcBtn" type="button">Upload machines</button>
+        <button id="mcClr" type="button" class="ghost">Remove all customer machines</button>
+      </div>
       <div class="err" id="derr"></div>
     </section>
 
@@ -102,7 +110,8 @@ async function loadData() {
   $('#dataRows').innerHTML =
     `<tr><td>Unified Toolfinder</td><td>${t ? esc(t.version) + ' · ' + esc(t.build) : '–'}</td><td>${t ? t.drills.toLocaleString() + ' drills · ' + t.endmills.toLocaleString() + ' end mills' : '<b style="color:#b00016">not loaded</b>'}</td><td>${esc(t ? t.imported : '–')}</td><td></td></tr>` +
     `<tr><td>Application Guide</td><td>${g ? esc(g.version) + ' · ' + esc(g.built) : '–'}</td><td>${g ? g.families + ' catalogue families · ' + g.field_records + ' field records · ' + g.subgroups + ' subgroups' : '<b style="color:#b00016">not loaded</b>'}</td><td>${esc(g ? g.imported : '–')}</td><td></td></tr>` +
-    `<tr><td>Master catalogue</td><td>–</td><td>${m ? (m.drills || 0).toLocaleString() + ' drills · ' + (m.endmills || 0).toLocaleString() + ' end mills · ' + (m.silverline_merged || 0) + ' SilverLine rows · ' + (m.advisor_params || 0) + ' advisor parameters' : '<b style="color:#b00016">not loaded – sizing uses the rule set</b>'}</td><td>${esc(m ? m.imported : '–')}</td><td></td></tr>`;
+    `<tr><td>Master catalogue</td><td>–</td><td>${m ? (m.drills || 0).toLocaleString() + ' drills · ' + (m.endmills || 0).toLocaleString() + ' end mills · ' + (m.silverline_merged || 0) + ' SilverLine rows · ' + (m.advisor_params || 0) + ' advisor parameters' : '<b style="color:#b00016">not loaded – sizing uses the rule set</b>'}</td><td>${esc(m ? m.imported : '–')}</td><td></td></tr>` +
+    `<tr><td>Customer machines</td><td>–</td><td>${d.machines && d.machines.custom ? d.machines.custom + ' machine(s): ' + d.machines.names.map(esc).join(', ') : '<span style="color:#5d6670">none – generic machine classes only</span>'}</td><td>–</td><td></td></tr>`;
 }
 async function busy(btn, fn) {
   const old = btn.textContent; btn.disabled = true; btn.textContent = 'Working…'; $('#derr').textContent = '';
@@ -121,6 +130,15 @@ $('#mBtn').addEventListener('click', e => {
   [['scd', '#mScd'], ['endmills', '#mEnd'], ['silverline', '#mSil'], ['advisor', '#mAdv']].forEach(([k, id]) => { const f = $(id).files[0]; if (f) { fd.append(k, f); n++; } });
   if (!n) { $('#derr').textContent = 'Choose at least one master file.'; return; }
   busy(e.currentTarget, () => fetch('/api/admin/data/master', {method: 'POST', body: fd}));
+});
+$('#mcBtn').addEventListener('click', e => {
+  const f = $('#mcFile').files[0]; if (!f) { $('#derr').textContent = 'Choose the filled machine sheet first.'; return; }
+  const fd = new FormData(); fd.append('file', f);
+  busy(e.currentTarget, () => fetch('/api/admin/data/machines', {method: 'POST', body: fd}));
+});
+$('#mcClr').addEventListener('click', e => {
+  if (!confirm('Remove all customer machines? The generic machine classes stay.')) return;
+  busy(e.currentTarget, () => fetch('/api/admin/data/machines', {method: 'DELETE'}));
 });
 async function load() {
   const r = await api('/api/admin/licences');

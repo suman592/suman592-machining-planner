@@ -9,10 +9,11 @@ import time
 import numpy as np
 from dataclasses import dataclass, field
 
+from .assess import assess
 from .drawing import Callouts, read_drawing
 from .facetext import face_info
 from .features import Feature, analyze_features
-from .geometry import bounding_box, face_table, load_shape
+from .geometry import bounding_box, face_table, geometry_check, load_shape
 from .materials import Material, from_subgroup
 from .mesh import build_mesh, decode_mesh, merge_meshes  # noqa: F401  (re-exported for callers and tests)
 from . import assembly
@@ -230,8 +231,11 @@ def analyze_shape(shape, filename: str, dctx: dict, material: Material, machine:
         "dynamic": dynamic_options(features, material, plan),
         "faces": infos,
         "machine": machine,
-        "seconds": round(time.time() - t0, 2),
+        "geometry_check": geometry_check(shape, faces, skip={i for f in features if f.kind == "marking"
+                                                             for i in f.face_ids}),
     }
+    result["assessment"] = assess(result)
+    result["seconds"] = round(time.time() - t0, 2)
     return Analysis(result=result, mesh=mesh, features=features, shape=shape, faces=faces)
 
 
@@ -341,6 +345,7 @@ def retool(analysis: Analysis, material: Material, machine: str = "standard") ->
     analysis.result["plan"] = annotate(catalog.enrich(plan.to_dict(), material))
     analysis.result["dynamic"] = dynamic_options(analysis.features, material, plan)
     analysis.result["setups"] = setup_dicts(analysis.features, setups, analysis.faces, analysis.result["bbox"])
+    analysis.result["assessment"] = assess(analysis.result)
     return analysis
 
 

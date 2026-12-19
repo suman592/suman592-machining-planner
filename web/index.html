@@ -26,6 +26,11 @@ h1{font-size:19px;margin:0;font-weight:700}h1 b{color:var(--red)}
 .hbtn.primary{background:var(--red);border-color:var(--red);color:#fff}
 .badge{display:inline-flex;gap:6px;align-items:center;border-radius:20px;padding:4px 11px;font-size:13px;background:var(--chip);border:1px solid var(--line)}
 .badge.bad{background:light-dark(#fff3f4,#2a1a1c);border-color:var(--red);color:var(--red)}
+button.badge{cursor:pointer;font:inherit;font-size:13px;color:inherit}
+.badge.warn{background:light-dark(#fff8e6,#2b2414);border-color:#d28e05}.badge.good{background:light-dark(#eef8f0,#17261a);border-color:#0aac23}
+.sev{display:inline-block;min-width:62px;font-size:11px;font-weight:700;text-transform:uppercase;padding:1px 6px;border-radius:4px;margin-right:6px}
+.sev.critical{background:#f8d7da;color:#7a0010}.sev.major{background:#fff3cd;color:#6b4e00}.sev.minor{background:#e8f0fb;color:#1b4f8a}
+.issue{border-top:1px solid var(--line);padding:8px 0}.issue:first-of-type{border-top:0}
 .spacer{flex:1}
 </style>
 </head>
@@ -35,6 +40,7 @@ h1{font-size:19px;margin:0;font-weight:700}h1 b{color:var(--red)}
   <span class="meta" id="partMeta">Upload a 3D model to start</span>
   <span class="spacer"></span>
   <span class="badge" id="matBadge" hidden></span>
+  <button class="badge" id="asBadge" hidden title="Machinability assessment"></button>
   <button class="hbtn" id="bPick" hidden>Pick material</button>
   <button class="hbtn" id="bXls" hidden>Excel plan</button>
   <button class="hbtn" id="bOff" hidden>Offline HTML</button>

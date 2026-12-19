@@ -14,6 +14,7 @@ from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Torus
@@ -24,8 +25,8 @@ from OCP.IGESControl import IGESControl_Reader
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
 from OCP.OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape
 from OCP.STEPControl import STEPControl_Reader
-from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
-from OCP.TopExp import TopExp
+from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID
+from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 
@@ -205,6 +206,35 @@ class RayCaster:
         if best is None:
             return None
         return (best[0] + eps, best[1])
+
+
+THIN_REPORT = 1.0     # mm: walls thinner than this are listed (assessment flags < 0.5)
+
+
+def geometry_check(shape, faces, caster: "RayCaster | None" = None, skip: set | None = None) -> dict:
+    """Is the model a valid closed solid, and where is it thinner than THIN_REPORT (ray from each flat face inward)?"""
+    try:
+        valid = bool(BRepCheck_Analyzer(shape).IsValid())
+    except Exception:  # noqa: BLE001
+        valid = False
+    ex, n_solid = TopExp_Explorer(shape, TopAbs_SOLID), 0
+    while ex.More():
+        n_solid += 1
+        ex.Next()
+    g = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, g)
+    volume = g.Mass()
+    thin = []
+    if n_solid and volume > 0:
+        rc = caster or RayCaster(shape)
+        for f in faces:
+            if f.kind != "plane" or f.area < 1.0 or f.normal is None or f.id in (skip or ()):   # not engraving
+                continue
+            h = rc.hit(f.centre, tuple(-c for c in f.normal))
+            if h and h[0] < THIN_REPORT:
+                thin.append({"face": f.id, "opposite": h[1], "thickness": round(h[0], 3)})
+    return {"valid": valid, "solid": n_solid > 0 and volume > 0, "solids": n_solid, "volume": round(volume, 2),
+            "thin_walls": sorted(thin, key=lambda w: w["thickness"])}
 
 
 def ray_hit(shape, point, direction):

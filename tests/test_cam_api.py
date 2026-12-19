@@ -152,3 +152,39 @@ def test_excel_simulation_sheet(client, part_hidden_hole):
     assert "Gouges (mm²)" in cells and "Cycle (min)" in cells and "Access review" in cells
     assert any(isinstance(v, str) and v.startswith("=SUM(") for v in cells)
     assert {st["id"] for st in s["setups"]} <= cells
+
+
+def test_assessment_api_machine_check_accept_and_cam_gate(client, part_thru_hole, tmp_path):
+    jid = analysed(client, part_thru_hole)
+    a = client.get(f"/api/jobs/{jid}/assessment", params={"machine": "vmc_bt40_3ax"}).json()
+    assert a["status"] in ("Ready", "Ready with warnings") and a["machine"] == "vmc_bt40_3ax"
+    assert client.get(f"/api/jobs/{jid}/assessment", params={"machine": "nope"}).status_code == 400
+    bad = client.post(f"/api/jobs/{jid}/assessment/accept", json={"code": "material_unknown", "reason": "x"})
+    assert bad.status_code == 400
+    # an unknown material blocks CAM
+    with open(part_thru_hole, "rb") as fh:
+        j2 = client.post("/api/analyze", files={"model": ("u.step", fh)}).json()["job_id"]
+    for _ in range(200):
+        if client.get(f"/api/jobs/{j2}").json()["status"] == "done":
+            break
+        time.sleep(0.05)
+    r = client.post(f"/api/jobs/{j2}/cam", json={"machine": "vmc_bt40_3ax"})
+    assert r.status_code == 409 and "material" in r.json()["detail"].lower()
+
+
+def test_cam_operations_carry_physics(client, part_deep_pocket):
+    jid = analysed(client, part_deep_pocket)
+    s = cam(client, jid)
+    ops = s["ops"]
+    assert any(o.get("physics") for o in ops)
+    ph = next(o["physics"] for o in ops if o.get("physics"))
+    assert {"pc_kw", "torque_nm", "hm_um", "power_pct"} <= set(ph)
+
+
+def test_cam_workbook_has_assessment_and_machine_load_chart(client, part_deep_pocket):
+    jid = analysed(client, part_deep_pocket)
+    cam(client, jid)
+    wb = openpyxl.load_workbook(io.BytesIO(client.get(f"/api/jobs/{jid}/excel").content))
+    assert wb.sheetnames[:2] == ["Overview", "Assessment"]
+    ml = wb["Machine Load"]
+    assert ml._images and ml["K4"].value == "Power (%)"

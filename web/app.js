@@ -94,7 +94,46 @@ function show(result, buf) {
   if (isAsm) { EXPL = 0; $('#explode').value = 0; animateExplode(1); }
 }
 function setTab(t) { tab = t; document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === t)); }
+const SEV_ICON = {critical: '⛔', major: '⚠', minor: 'ℹ'};
+function asBadge() {
+  const a = R.assessment, b = $('#asBadge');
+  if (!a || R.assembly) { b.hidden = true; return; }
+  b.hidden = false;
+  b.className = 'badge ' + (a.status === 'Blocked' ? 'bad' : a.status === 'Ready' ? 'good' : 'warn');
+  const n = a.issues.filter(i => !i.accepted && i.severity !== 'minor').length;
+  b.textContent = (a.status === 'Blocked' ? '⛔ ' : a.status === 'Ready' ? '✓ ' : '⚠ ') + a.status + (n ? ` · ${n}` : '');
+}
+function issueOf(code) { return R.assessment ? R.assessment.issues.find(i => i.code === code) : null; }
+function assessCard(code) {
+  const a = R.assessment;
+  const one = i => `<div class="issue"><div><span class="sev ${i.severity}">${SEV_ICON[i.severity]} ${i.severity}</span><b>${esc(i.title)}</b></div>
+    <div class="note">${esc(i.detail)}</div><div style="margin-top:4px">→ ${esc(i.fix)}</div>
+    ${i.feature_ids.length ? `<div class="chips" style="margin-top:4px">${i.feature_ids.slice(0, 16).map(f => chip('f:' + f, f)).join('')}</div>` : ''}
+    ${i.face_ids.length && code !== i.code ? `<button class="lnk" data-key="i:${esc(i.code)}" style="border:0;background:none;color:var(--red);padding:0;margin-top:4px">Show ${i.face_ids.length} face(s) in 3D</button>` : ''}
+    ${i.accepted ? `<div class="note">Accepted: ${esc(i.accepted.reason)}${i.accepted.by ? ' – ' + esc(i.accepted.by) : ''}</div>`
+      : (i.severity === 'major' && !OFF ? `<button class="hbtn" data-accept="${esc(i.code)}" style="margin-top:6px">Accept with reason…</button>` : '')}</div>`;
+  const list = code && code !== 'all' ? a.issues.filter(i => i.code === code) : a.issues;
+  $('#card').innerHTML = `<button class="x" aria-label="Close">×</button><h2><span class="k">${esc(a.status)}</span>assessment</h2>
+    <div class="sub">${a.machine ? 'Checked for ' + esc((CAMM && CAMM.machines.find(m => m.id === a.machine) || {}).name || a.machine) : 'Machine-specific checks (travel, axes) run when you pick a machine in the CAM tab.'}</div>
+    ${list.map(one).join('') || '<p>No issues found: the part can be programmed with the planned tools.</p>'}
+    ${code && code !== 'all' ? '<button class="lnk" data-key="i:all" style="border:0;background:none;color:var(--red);padding:0">All issues</button>' : ''}`;
+  $('#card').hidden = false;
+}
+async function acceptIssue(code) {
+  const reason = prompt('Why is this acceptable? (e.g. angle fixture available, EDM subcontracted)');
+  if (!reason || !reason.trim()) return;
+  const body = {code, reason, machine: R.assessment.machine || null};
+  const r = await fetch(`/api/jobs/${JOB}/assessment/accept`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const j = await r.json(); if (!r.ok) { toast(j.detail || 'Not accepted.', true); return; }
+  R.assessment = j; asBadge(); assessCard(sel && sel.startsWith('i:') ? sel.slice(2) : 'all');
+}
+async function refreshAssessment(machine) {
+  if (OFF || !JOB) return;
+  const r = await fetch(`/api/jobs/${JOB}/assessment${machine ? '?machine=' + encodeURIComponent(machine) : ''}`);
+  if (r.ok) { R.assessment = await r.json(); asBadge(); }
+}
 function badge() {
+  asBadge();
   const m = R.material, b = $('#matBadge');
   b.hidden = false;
   if (m.status !== 'resolved') { b.className = 'badge bad'; b.textContent = 'Material not identified – tooling withheld'; $('#bPick').hidden = OFF; }
@@ -143,6 +182,7 @@ $('#q').addEventListener('input', renderList);
 $('#list').addEventListener('click', e => {
   const m = e.target.closest('[data-mv]'); if (m) return moveComp(m.dataset.cid, +m.dataset.mv);
   const o = e.target.closest('[data-open]'); if (o) return openComp(o.dataset.open);
+  const ac = e.target.closest('[data-accept]'); if (ac) return acceptIssue(ac.dataset.accept);
   const b = e.target.closest('.item'); if (b) select(b.dataset.key, true);
 });
 
@@ -276,6 +316,7 @@ function planeRows(f, st) {
 function showCard(key) {
   const [ty, id] = key.split(':'); let h = '';
   if (ty === 'c') return camCard(id);
+  if (ty === 'i') return assessCard(id);
   if (ty === 'a' || ty === 'at') {
     $('#card').innerHTML = `<button class="x" aria-label="Close">×</button>${ty === 'a' ? asmCard(id) : atCard(id)}`;
     $('#card').hidden = false; return;
@@ -328,6 +369,7 @@ function showCard(key) {
 $('#card').addEventListener('click', e => {
   if (e.target.closest('.x')) return clearSel();
   const o = e.target.closest('[data-open]'); if (o) return openComp(o.dataset.open);
+  const ac = e.target.closest('[data-accept]'); if (ac) return acceptIssue(ac.dataset.accept);
   const b = e.target.closest('[data-key]'); if (b && !b.closest('.item')) select(b.dataset.key, true);
 });
 
@@ -410,12 +452,14 @@ function selFeatures() {
   if (ty === 'd') return DYN[id] ? DYN[id].feature_ids : [];
   if (ty === 'c') { const o = camOp(id); return o ? o.feature_ids : []; }
   if (ty === 'a' || ty === 'at') return [];
+  if (ty === 'i') { const i = issueOf(id); return i ? i.feature_ids : []; }
   return SETUP[id] ? SETUP[id].feature_ids : [];
 }
 function selFaces() {
   const s = new Set();
   if (sel && sel.startsWith('a:')) { instOf(sel.slice(2)).forEach(i => { for (let f = i.faces[0]; f < i.faces[1]; f++) s.add(f); }); return s; }
   if (sel && sel.startsWith('at:') && ASM) { const t = ASM.combined.tools.find(x => x.id === sel.slice(3)); if (t) t.used_by.forEach(u => instOf(u.cid).forEach(i => { for (let f = i.faces[0]; f < i.faces[1]; f++) s.add(f); })); return s; }
+  if (sel && sel.startsWith('i:')) { const i = issueOf(sel.slice(2)); if (i) i.face_ids.forEach(f => s.add(f)); }
   selFeatures().forEach(id => (FEAT[id] ? FEAT[id].face_ids : []).forEach(f => s.add(f))); return s;
 }
 
@@ -539,7 +583,7 @@ function camPanel() {
   if (OFF) return '<p class="note" style="padding:10px">CAM programs are generated by the online app. Open the part there to generate toolpaths.</p>';
   if (!CAMM) { loadMachines(); return '<p class="note" style="padding:10px">Loading machines…</p>'; }
   const form = `<div class="camform">
-    <label>Machine<select id="camMach">${CAMM.machines.map(m => `<option value="${esc(m.id)}"${CAM && CAM.opts && CAM.opts.machine === m.id ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+    <label>Machine<select id="camMach">${CAMM.machines.map(m => `<option value="${esc(m.id)}"${CAM && CAM.opts && CAM.opts.machine === m.id ? ' selected' : ''}>${esc(m.name)}${m.power_kw ? ` – ${m.power_kw} kW / ${m.torque_nm} Nm${m.generic ? ' (generic)' : ''}` : ''}</option>`).join('')}</select></label>
     <label class="chk"><input type="checkbox" id="camDyn" ${!CAM || !CAM.opts || CAM.opts.dynamic ? 'checked' : ''}> Dynamic (trochoidal) roughing where it pays off</label>
     <label class="chk"><input type="checkbox" id="camAi" ${CAMM.ai_available ? '' : 'disabled'} ${CAM && CAM.opts && CAM.opts.ai ? 'checked' : ''}> Claude strategy pass + program review${CAMM.ai_available ? '' : ' <span class="note">(set ANTHROPIC_API_KEY on the server)</span>'}</label>
     <textarea id="camNote" rows="2" placeholder="Note for Claude (optional): e.g. long batch, weak fixture, prefer fewer tools"></textarea>
@@ -586,7 +630,8 @@ async function loadMachines() { CAMM = await (await fetch('/api/machines')).json
 async function startCam() {
   const body = {machine: $('#camMach').value, dynamic: $('#camDyn').checked, ai: $('#camAi').checked, note: $('#camNote').value};
   const r = await fetch(`/api/jobs/${JOB}/cam`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-  const j = await r.json(); if (!r.ok) { toast(j.detail || 'Could not start.', true); return; }
+  const j = await r.json(); refreshAssessment(body.machine);
+  if (!r.ok) { toast(j.detail || 'Could not start.', true); return; }
   CAM = j; CAMP = null; CAMLOAD = null; hideStock(); drawPaths([]); renderList(); pollCam();
 }
 function pollCam() {
@@ -708,6 +753,7 @@ function camCard(id) {
     <dt>Cutting</dt><dd>Vc ${p.vc ?? '–'} · n ${p.n ?? '–'} · ${drill ? 'f ' + (p.f_rev ?? '–') + ' mm/rev' : 'fz ' + (p.fz ?? '–')} · vf ${p.vf ?? '–'} mm/min<br><span class="note">${esc(p.source || 'no catalogue data')}</span></dd>
     <dt>Engagement</dt><dd>${p.ap != null ? 'ap ' + p.ap + ' · ' : ''}${p.ae != null ? 'ae ' + p.ae + ' · ' : ''}stock ${p.stock_xy}/${p.stock_z} · ${esc(p.coolant)}${p.peck ? ' · peck ' + p.peck : ''}${p.depth ? ' · depth ' + p.depth : ''}</dd>
     ${p.entry ? `<dt>Entry</dt><dd>${esc(p.entry)}</dd>` : ''}
+    ${o.physics ? `<dt>Machine load</dt><dd>${physRow(o.physics)}</dd>` : ''}
     ${o.time_s != null ? `<dt>Simulation</dt><dd>≈ ${o.time_s < 90 ? o.time_s + ' s' : o.time_min + ' min'}${o.removed_cm3 != null ? ' · ' + o.removed_cm3 + ' cm³ removed' : ''}${o.load ? `<br>engagement ae/D median ${o.load.ae_d_p50} (planned ${o.load.ae_d_plan}), max ${o.load.ae_d_max} · air ${o.load.air_pct}% · overload ${o.load.overload_pct}%${o.load.hm_plan_um ? `<br>chip thickness ${o.load.hm_p10_um}–${o.load.hm_p90_um} µm (planned ${o.load.hm_plan_um} µm)` : ''}` : ''}</dd>` : ''}
     <dt>Features</dt><dd class="chips">${o.feature_ids.map(f => chip('f:' + f, f)).join('')}</dd>
     ${(o.notes || []).concat(o.warnings || []).length ? `<dt>Notes</dt><dd>${(o.notes || []).concat(o.warnings || []).map(n => `<div class="note">${esc(n)}</div>`).join('')}</dd>` : ''}</dl>
@@ -723,6 +769,14 @@ function camCard(id) {
     CAM = j; await loadPaths(); renderList(); camCard(id); drawPaths(camShowAll ? Object.keys(CAMP) : [id]); toast('Saved: program regenerated and checked.');
   });
   const sb = $('#simBtn'); if (sb) sb.onclick = () => simulate(id);
+}
+function physRow(ph) {
+  const bar = (pct, lim) => `<span style="display:inline-block;width:70px;height:6px;background:var(--line);border-radius:3px;vertical-align:middle;margin:0 4px"><span style="display:block;height:6px;border-radius:3px;width:${Math.min(100, pct / lim * 100)}%;background:${pct > lim ? '#d50000' : '#257de0'}"></span></span>`;
+  const dp = ph.deflection_limit_mm ? 100 * ph.deflection_mm / ph.deflection_limit_mm : null;
+  return `${ph.power_pct != null ? `spindle ${bar(ph.power_pct, 70)} ${ph.power_pct}% of ${ph.power_avail_kw} kW · torque ${ph.torque_pct}% ` : `spindle ${ph.spindle_kw} kW · `}
+    <br>Pc ${ph.pc_kw} kW at the edge · ${ph.torque_nm} Nm · Fc ${ph.fc_n} N · hm ${ph.hm_um} µm${ph.q_cm3_min != null ? ' · Q ' + ph.q_cm3_min + ' cm³/min' : ''}${ph.thrust_n != null ? ' · thrust ' + ph.thrust_n + ' N' : ''}
+    ${dp != null ? `<br>deflection ${bar(dp, 100)} ${ph.deflection_mm} mm (limit ${ph.deflection_limit_mm}, stick-out ${ph.stickout} mm)` : ''}
+    ${ph.status === 'derated' ? '<br><b>Cut lighter</b> to stay within the limits' : ''}${ph.machine_generic ? '<br><span class="note">Generic machine class – enter the nameplate power and torque on the admin page for exact limits.</span>' : ''}`;
 }
 async function showProgram(sid) {
   const txt = await (await fetch(`/api/jobs/${JOB}/cam/program/${sid}`)).text();
@@ -786,6 +840,7 @@ $('#bXls').addEventListener('click', e => download(`/api/jobs/${JOB}/excel`, ste
 $('#bOff').addEventListener('click', e => download(`/api/jobs/${JOB}/offline`, stem() + '_planner.html', e.currentTarget));
 $('#bNew').addEventListener('click', () => { location.href = '/'; });
 $('#bPick').addEventListener('click', () => { $('#modal').hidden = false; });
+$('#asBadge').addEventListener('click', () => select('i:all', false));
 $('#mCancel').addEventListener('click', () => { $('#modal').hidden = true; });
 $('#mOk').addEventListener('click', async () => {
   const body = {subgroup: $('#mSel').value, hardness_lo: +$('#mLo').value || null, hardness_hi: +$('#mHi').value || null};

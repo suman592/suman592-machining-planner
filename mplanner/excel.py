@@ -112,6 +112,66 @@ def _sim_sheet(wb, cam):
     ws.freeze_panes = "B5"
 
 
+SEV_FILL = {"critical": "F8D7DA", "major": "FFF3CD", "minor": "E8F0FB"}
+
+
+def _assess_line(a):
+    if not a:
+        return "—"
+    c = a.get("counts", {})
+    return (f"{a['status']} · {c.get('critical', 0)} critical, {c.get('major', 0)} major, {c.get('minor', 0)} minor"
+            + (f" (checked for {a['machine']})" if a.get("machine") else ""))
+
+
+def _assessment_sheet(wb, a):
+    ws = wb.create_sheet("Assessment", 1)
+    _title(ws, f"Machinability assessment – {a['status'] if a else 'not run'}",
+           "Critical issues block CAM; a major issue can be accepted with a reason; minor issues are notes.")
+    rows = [(i["severity"].upper(), i["title"], i["detail"], i["fix"], ", ".join(i["feature_ids"][:12]),
+             len(i["face_ids"]), ("Accepted: " + i["accepted"]["reason"]) if i.get("accepted") else "")
+            for i in (a or {}).get("issues", [])]
+    if not rows:
+        rows = [("—", "No issues found", "The part can be programmed with the planned tools.", "", "", 0, "")]
+    _table(ws, 4, ["Severity", "Issue", "Detail", "How to resolve", "Features", "Faces", "Decision"], rows,
+           [10, 30, 60, 60, 20, 7, 30])
+    for r, i in enumerate((a or {}).get("issues", []), 5):
+        ws.cell(r, 1).fill = PatternFill("solid", fgColor=SEV_FILL[i["severity"]])
+        ws.cell(r, 1).font = Font(name=ARIAL, size=10, bold=True)
+
+
+def _load_sheet(wb, cam):
+    ops = [o for o in cam["ops"] if o.get("physics")]
+    if not ops:
+        return
+    from openpyxl.drawing.image import Image as XLImage
+
+    from .charts import machine_load_png
+    m = cam["machine"]
+    ws = wb.create_sheet("Machine Load")
+    _title(ws, f"Machine load – {m['name']}",
+           f"Spindle S1 {m.get('power_kw') or '—'} kW / {m.get('torque_nm') or '—'} Nm, η {m.get('eff', 0.8)}; "
+           "cuts kept at ≤ 70 % of the available power and torque at their rpm and within the tool-deflection limit "
+           "(Kienzle force, carbide cantilever)." + (" GENERIC machine class: enter the nameplate data on the admin "
+                                                     "page for exact limits." if m.get("generic") else ""))
+    rows = []
+    for o in ops:
+        ph = o["physics"]
+        rows.append((o["setup_id"], o["id"], o["kind"], o["tool"]["dia"], ph.get("n"), ph.get("hm_um"), ph.get("fc_n"),
+                     ph.get("pc_kw"), ph.get("spindle_kw"), ph.get("power_avail_kw"), ph.get("power_pct"),
+                     ph.get("torque_nm"), ph.get("torque_pct"), ph.get("deflection_mm"), ph.get("deflection_limit_mm"),
+                     ph.get("stickout"), ph.get("q_cm3_min"), "cut lighter" if ph["status"] == "derated" else "ok",
+                     "; ".join(ph.get("notes", []) + ph.get("warnings", []))[:300]))
+    _table(ws, 4, ["Setup", "Op", "Kind", "Ø", "n (rpm)", "hm (µm)", "Fc (N)", "Pc edge (kW)", "Spindle (kW)",
+                   "Available (kW)", "Power (%)", "Torque (Nm)", "Torque (%)", "δ (mm)", "δ limit (mm)",
+                   "Stick-out (mm)", "Q (cm³/min)", "Status", "Notes"], rows,
+           [7, 10, 15, 6, 8, 8, 8, 9, 9, 9, 8, 9, 8, 8, 8, 9, 9, 11, 60])
+    png = machine_load_png(cam)
+    if png:
+        img = XLImage(io.BytesIO(png))
+        img.width, img.height = img.width * 0.75, img.height * 0.75
+        ws.add_image(img, f"A{6 + len(rows)}")
+
+
 def req_text(t: dict) -> str:
     """Geometric requirement the tool was sized to (from the cutting contact of the feature)."""
     q = t.get("requirement") or {}
@@ -173,6 +233,7 @@ def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | Non
         ("Hardness", hr),
         ("Material source", mat.get("source_text") or "—"),
         ("Tool family basis", plan.get("family_basis") or "—"),
+        ("Assessment", _assess_line(result.get("assessment"))),
         ("Warnings", " | ".join(plan.get("warnings") or []) or "None"),
         ("Features found", str(len(result["features"]))),
         ("Setups", ", ".join(f"{s['id']} {s['name']}" for s in result["setups"])),
@@ -187,6 +248,8 @@ def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | Non
         c.font = Font(name=ARIAL, size=10)
         c.alignment = Alignment(wrap_text=True, vertical="top")
     ov.column_dimensions["A"].width, ov.column_dimensions["B"].width = 24, 110
+
+    _assessment_sheet(wb, result.get("assessment"))
 
     ops_rows = []
     order = list(result["setups"]) + [{"id": "OPX", "name": "Finishing / other", "feature_ids": []}]
@@ -385,6 +448,7 @@ def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | Non
                  s["report"]["stats"]["time_min"], s["report"]["stats"]["tool_changes"]) for s in cam["setups"]],
                [7, 10, 16, 34, 16, 6, 13, 9])
         cs.freeze_panes = "C5"
+        _load_sheet(wb, cam)
         _sim_sheet(wb, cam)
 
     for ws in wb.worksheets:

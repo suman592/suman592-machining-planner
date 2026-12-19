@@ -131,9 +131,12 @@ def test_cam_tab_generate_view_and_download(server, part_deep_slot, monkeypatch)
         with page.expect_download(timeout=30000) as d:
             page.click("#camZip")
         assert d.value.suggested_filename.endswith(".zip")
+        import zipfile
+        with zipfile.ZipFile(d.value.path()) as z:                      # the full program ends with M30
+            assert all("M30" in z.read(n).decode() for n in z.namelist() if n.endswith(".nc"))
         page.click("[data-prog]")
         page.wait_for_selector("pre.nc")
-        assert "M30" in page.inner_text("pre.nc")
+        assert page.inner_text("pre.nc").startswith("%")
         page.screenshot(path="/tmp/cam_prog.png")
         # stock simulation overlay, chip-load colouring, Fusion script
         page.click(".tabs button[data-tab=cam]")

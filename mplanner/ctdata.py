@@ -211,17 +211,21 @@ class DataHub:
         self.store = store or default_data_store()
         self.lock = threading.Lock()
         self.toolfinder = self.guide = self.master = None
+        self.machines: list = []
         self.reload()
 
     def reload(self):
         try:
             tf, gd = self.store.get("toolfinder.json"), self.store.get("guide.json")
             ms = self.store.get("master.json")
+            mc = self.store.get("machines.json")
         except Exception:  # noqa: BLE001 - a store outage must not stop the planner
-            tf = gd = ms = None
+            tf = gd = ms = mc = None
         with self.lock:
             self.toolfinder, self.guide, self.master = tf, gd, ms
-        from . import catalog
+            self.machines = (mc or {}).get("machines", [])
+        from . import camplan, catalog
+        camplan.set_custom_machines(self.machines)
         from .master import toolfinder_view
         catalog.set_data(toolfinder_view(ms) if ms else tf, gd)     # the master catalogue supersedes the Toolfinder
         catalog.set_master(ms)
@@ -236,11 +240,17 @@ class DataHub:
                              "subgroups": len(gd["subs"])},
             "master": self.master and {"imported": self.master.get("imported"), **{
                 k: v for k, v in (self.master.get("quality") or {}).items() if not isinstance(v, (dict, list))}},
+            "machines": {"custom": len(self.machines), "ids": [m["id"] for m in self.machines],
+                         "names": [m["name"] for m in self.machines]},
         }
 
     def import_master(self, raw: dict):
         from .master import build
         self.store.put("master.json", build(previous=self.master, **raw))
+        self.reload()
+
+    def import_machines(self, rows: list[dict]):
+        self.store.put("machines.json", {"imported": _now(), "machines": rows})
         self.reload()
 
     def import_toolfinder(self, data: dict):
