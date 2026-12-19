@@ -51,11 +51,16 @@ def _extent_along(f, a) -> float:
     return float(c.max() - c.min())
 
 
+def angle_deg(a, b) -> float:
+    """Angle between two unit vectors; the cosine is clamped to [-1, 1] against rounding."""
+    return math.degrees(math.acos(max(-1.0, min(1.0, float(a @ b)))))
+
+
 def _place_plane(f, a, clusters):
     """Decide how a flat angled face is machined: on its own normal (face milling, 3+2), or as a wall side-milled
     from a setup whose tool axis lies in its plane. Returns the cluster it joins, or None for a new one."""
     for c in clusters:
-        if math.degrees(math.acos(min(1.0, float(a @ c["a"])))) < SAME_DEG:
+        if angle_deg(a, c["a"]) < SAME_DEG:
             f.dims["mill_mode"] = "face"
             return c
     walls = [c for c in clusters if c.get("driver") and abs(float(a @ c["a"])) < WALL_TOL
@@ -98,7 +103,7 @@ def plan_setups(features, edm_ids=frozenset()) -> list[Setup]:
             p = max((np.array(v, float) for v in NAMES), key=lambda v: float(a @ v))
             a = p
         for c in clusters:
-            if math.degrees(math.acos(min(1.0, float(a @ c["a"])))) < SAME_DEG:
+            if angle_deg(a, c["a"]) < SAME_DEG:
                 c["ids"].append(f.id)
                 c["score"] += 3 if f.kind == "hole" and f.dims.get("toleranced") else 1
                 c["driver"] = c.get("driver") or f.kind in DRIVERS

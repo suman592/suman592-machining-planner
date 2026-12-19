@@ -102,3 +102,14 @@ def test_deep_counterbore_keeps_the_pilot_first(part_counterbore):
     h = next(f for f in r["features"] if f["kind"] == "hole")
     acts = [s["action"].lower() for s in r["plan"]["steps"] if s["feature_id"] == h["id"]]
     assert not any("mill first" in a for a in acts), acts
+
+
+def test_angle_between_opposite_normals_does_not_crash():
+    """Rounding can give a dot product of −1.0000000002 for opposite normals (MF-BFXD00A: math domain error)."""
+    import numpy as np
+
+    from mplanner.setups import angle_deg
+    a = np.array([0.0, 0.6, 0.8])
+    assert angle_deg(a, -a * (1 + 1e-12)) == 180.0
+    assert angle_deg(a, a * (1 + 1e-12)) == 0.0
+    assert abs(angle_deg(np.array([1.0, 0, 0]), np.array([0, 1.0, 0])) - 90) < 1e-9
