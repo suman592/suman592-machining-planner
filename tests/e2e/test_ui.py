@@ -199,3 +199,44 @@ def test_assembly_explode_select_open_and_back(server, asm_fixture, tmp_path):
         page.wait_for_function("+document.querySelector('#explode').value === 0", timeout=5000)
         assert not errors, errors
         browser.close()
+
+
+@pytest.mark.timeout(420)
+def test_toolpass_simulation_from_the_feature_card(server, part_toolpass, monkeypatch):
+    import httpx
+
+    from ctfixtures import DRILL_HTML, ENDMILL_HTML, GUIDE_HTML
+    from mplanner import ctdata
+    monkeypatch.setattr(ctdata, "fetch_toolfinder", lambda *a, **k: ctdata.parse_toolfinder(DRILL_HTML, ENDMILL_HTML))
+    assert httpx.post(server + "/api/admin/data/toolfinder", timeout=30).status_code == 200
+    assert httpx.post(server + "/api/admin/data/guide", files={"file": ("g.html", GUIDE_HTML.encode())}, timeout=30).status_code == 200
+    with pw.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"chromium unavailable: {e}")
+        page = browser.new_page(viewport={"width": 1360, "height": 820})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(server)
+        page.wait_for_function("document.querySelectorAll('#fMat option').length > 5")
+        page.set_input_files("#fModel", str(part_toolpass))
+        page.select_option("#fMat", "P.1.2")
+        page.click("#form button[type=submit]")
+        page.wait_for_selector("#app.on", timeout=60000)
+        page.evaluate("select('f:FL1', false)")
+        page.wait_for_selector("#tpGo")
+        page.click("#tpGo")
+        page.wait_for_selector("#tpBox a[href$='/page']", timeout=360000)
+        box = page.inner_text("#tpBox")
+        assert "programs verified" in box and "MPa" in box
+        sim = browser.new_page(viewport={"width": 1360, "height": 900})
+        sim_err = []
+        sim.on("pageerror", lambda e: sim_err.append(str(e)))
+        sim.goto(server + page.get_attribute("#tpBox a[href$='/page']", "href"))
+        sim.wait_for_function("document.querySelector('canvas') && document.body.innerText.includes('G')", timeout=60000)
+        sim.wait_for_timeout(1500)
+        assert "could not" not in sim.inner_text("body").lower()
+        assert not sim_err, sim_err
+        assert not errors, errors
+        browser.close()

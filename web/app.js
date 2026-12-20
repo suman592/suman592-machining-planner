@@ -328,7 +328,8 @@ function showCard(key) {
     h = `<h2><span class="k">${esc(id)}</span>${esc(f.label)}</h2><div class="sub">${esc(f.kind.replace('_', ' '))}${f.qty > 1 ? ' · ' + f.qty + ' places' : ''}</div>${pin}
       <dl>${dimsTable(f.dims)}<dt>Setup</dt><dd class="chips">${st ? chip('o:' + st.id, st.id + ' ' + st.name) : '–'}</dd>${planeRows(f, st)}
       ${DYNF[id] ? `<dt>Dynamic</dt><dd class="chips">${DYNF[id].map(d => chip('d:' + d, d + ' trochoidal option')).join('')}</dd>` : ''}
-      <dt>Steps</dt><dd>${steps.map(s => `<div>${esc(s.action)} → <button class="lnk" data-key="t:${esc(s.tool.id)}" style="border:0;background:none;color:var(--red);padding:0">${esc(s.tool.id)}</button> ${esc(s.tool.family)}</div>`).join('') || '–'}</dd></dl>
+      <dt>Steps</dt><dd>${steps.map(s => `<div>${esc(s.action)} → <button class="lnk" data-key="t:${esc(s.tool.id)}" style="border:0;background:none;color:var(--red);padding:0">${esc(s.tool.id)}</button> ${esc(s.tool.family)}</div>`).join('') || '–'}</dd>
+      ${TP_FEAT.includes(f.kind) && !OFF && !R.assembly ? `<dt>Tool-pass</dt><dd id="tpBox" data-tp="${esc(id)}"></dd>` : ''}</dl>
       ${OFF ? '' : `<form class="fix" id="fix"><select id="fixField"><option value="label">Name</option><option value="kind">Feature type</option><option value="tool">Tool</option><option value="note">Note</option></select><input id="fixVal" placeholder="Correction"><button class="hbtn">Save</button></form>`}`;
   } else if (ty === 't') {
     const t = TOOL[id];
@@ -358,6 +359,7 @@ function showCard(key) {
   }
   $('#card').innerHTML = `<button class="x" aria-label="Close">×</button>${h}<div class="note">${esc(R.plan.family_basis || '')}</div>`;
   $('#card').hidden = false;
+  tpBox();
   const fix = $('#fix');
   if (fix) fix.addEventListener('submit', async e => {
     e.preventDefault();
@@ -743,6 +745,54 @@ function drawPaths(ids) {
     l.renderOrder = 20; camGroup.add(l);
   });
 }
+// ---- tool-pass simulation (toolpass-simulation skill): verified Fanuc program, loads, FE stress and a 3D page
+const TP_KINDS = ['pocket_rough', 'pocket_trochoidal', 'slot', 'slot_trochoidal', 'helical_bore'];
+const TP_FEAT = ['slot', 'hole', 'floor', 'wall', 'pocket'];
+const TPRUN = {}, TPKEY = {};
+let tpPoll = null;
+function tpMachine() { const m = $('#camMach'); return (m && m.value) || (CAM && CAM.opts && CAM.opts.machine) || 'vmc_bt40_3ax'; }
+function tpBox() {
+  const box = $('#tpBox'); if (!box) return;
+  const key = box.dataset.tp, s = TPRUN[TPKEY[key] || key];
+  const base = s ? `/api/jobs/${JOB}/toolpass/${encodeURIComponent(s.key)}` : '';
+  if (!s) {
+    box.innerHTML = `<div class="note">3D simulation of this pocket, slot or bore from a pre-drilled hole: a verified Fanuc program, cutting load, finite-element tool stress and the fastest setting inside the limits (catalogue fz is never exceeded). About 1–2 minutes.</div>
+      <button class="hbtn" type="button" id="tpGo" style="margin-top:6px">Simulate tool-pass</button>`;
+    $('#tpGo').onclick = () => tpStart(key);
+    return;
+  }
+  if (s.status === 'queued' || s.status === 'running') {
+    box.innerHTML = `<div class="note">${esc(s.stage)} · ${s.pct}%</div><div style="height:6px;background:var(--line);border-radius:3px;margin-top:4px"><div style="height:6px;width:${s.pct}%;background:var(--red);border-radius:3px"></div></div>`;
+    return;
+  }
+  if (s.status === 'error') {
+    box.innerHTML = `<div class="note">${esc(s.error)}</div><button class="hbtn" type="button" id="tpGo" style="margin-top:6px">Try again</button>`;
+    $('#tpGo').onclick = () => { delete TPRUN[s.key]; delete TPKEY[key]; tpStart(key); };
+    return;
+  }
+  const rec = s.cases[s.recommended], plan = s.cases['P_T'], r = rec.res, L = s.limits;
+  const ok = s.within_limits, nchk = Object.values(s.cases).reduce((a, c) => a + c.checks.length, 0);
+  box.innerHTML = `<div><b>${esc(rec.label)}</b>: ${r.t.toFixed(1)} s${plan && s.recommended !== 'P_T' ? ` (planner data ${plan.res.t.toFixed(1)} s, ${plan.res.vm.toFixed(0)} MPa${plan.res.vm > L.stress ? ' – above the limit' : ''})` : ''}</div>
+    <div>Peak ${r.Fpk.toFixed(0)} N · ${r.vm.toFixed(0)} MPa (limit ${L.stress}) · wall deflection ${r.wall.toFixed(0)} µm (limit ${L.wall_um})${ok ? '' : ' · <b style="color:var(--red)">outside the limits</b>'}</div>
+    <div class="note">${s.fails ? `<b style="color:var(--red)">${s.fails} program check(s) failed: do not use these programs</b>` : `All ${Object.keys(s.cases).length} programs verified by an independent reader (${nchk} checks).`} Start hole Ø${s.hole_d} at the profile centre${s.instances > 1 ? ` · one of ${s.instances} identical profiles` : ''}.</div>
+    ${s.assumed.concat(s.warnings).map(a => `<div class="note">• ${esc(a)}</div>`).join('')}
+    <div class="row2" style="margin-top:6px"><a class="hbtn primary" href="${base}/page" target="_blank" rel="noopener">Open 3D simulation</a><a class="hbtn" href="${base}/nc.zip">Programs (.zip)</a><a class="hbtn" href="${base}/offline">Offline page</a></div>
+    <div class="note">Verified in simulation only: dry run with G54 Z raised 50 mm, then single block at low override. X0 Y0 at the start-hole centre, Z0 on the top face, tool-centre path (no D offset). Confidence: Chart-fallback.</div>`;
+}
+async function tpStart(key) {
+  const r = await fetch(`/api/jobs/${JOB}/toolpass`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({op: key, machine: tpMachine()})});
+  const s = await r.json(); if (!r.ok) { toast(s.detail || 'Could not start.', true); return; }
+  TPKEY[key] = s.key; TPRUN[s.key] = s; tpBox(); tpWatch(s.key, key);
+}
+function tpWatch(op, key) {
+  clearTimeout(tpPoll);
+  tpPoll = setTimeout(async () => {
+    const r = await fetch(`/api/jobs/${JOB}/toolpass/${encodeURIComponent(op)}`); if (!r.ok) return;
+    const s = await r.json(); TPRUN[op] = s; tpBox();
+    if (s.status === 'queued' || s.status === 'running') tpWatch(op, key);
+    else if (s.status === 'done') toast(`Tool-pass simulation ready: ${s.cases[s.recommended].label}`);
+  }, 1500);
+}
 function camCard(id) {
   const o = camOp(id); if (!o) return;
   const p = o.params, t = o.tool, drill = ['spot', 'drill', 'peck_drill', 'ream'].includes(o.kind);
@@ -756,6 +806,7 @@ function camCard(id) {
     ${o.physics ? `<dt>Machine load</dt><dd>${physRow(o.physics)}</dd>` : ''}
     ${o.time_s != null ? `<dt>Simulation</dt><dd>≈ ${o.time_s < 90 ? o.time_s + ' s' : o.time_min + ' min'}${o.removed_cm3 != null ? ' · ' + o.removed_cm3 + ' cm³ removed' : ''}${o.load ? `<br>engagement ae/D median ${o.load.ae_d_p50} (planned ${o.load.ae_d_plan}), max ${o.load.ae_d_max} · air ${o.load.air_pct}% · overload ${o.load.overload_pct}%${o.load.hm_plan_um ? `<br>chip thickness ${o.load.hm_p10_um}–${o.load.hm_p90_um} µm (planned ${o.load.hm_plan_um} µm)` : ''}` : ''}</dd>` : ''}
     <dt>Features</dt><dd class="chips">${o.feature_ids.map(f => chip('f:' + f, f)).join('')}</dd>
+    ${TP_KINDS.includes(o.kind) && !OFF ? `<dt>Tool-pass</dt><dd id="tpBox" data-tp="${esc(o.id)}"></dd>` : ''}
     ${(o.notes || []).concat(o.warnings || []).length ? `<dt>Notes</dt><dd>${(o.notes || []).concat(o.warnings || []).map(n => `<div class="note">${esc(n)}</div>`).join('')}</dd>` : ''}</dl>
     <form class="opform" id="opform"><div class="note">${o.needs_data ? '<b>Enter cutting data to program this operation</b> (from the CERATIZIT catalogue).' : 'Adjust and save: the toolpath and program are regenerated and re-checked.'}</div>
       <div class="grid4">${fld('vc', 'Vc m/min', p.vc, 1)}${drill ? fld('f_rev', 'f mm/rev', p.f_rev, 0.001) : fld('fz', 'fz mm', p.fz, 0.001)}${drill ? (o.kind === 'peck_drill' ? fld('peck', 'Peck mm', p.peck, 0.1) : '') : fld('ap', 'ap mm', p.ap, 0.1) + fld('ae', 'ae mm', p.ae, 0.05)}</div>
@@ -769,6 +820,7 @@ function camCard(id) {
     CAM = j; await loadPaths(); renderList(); camCard(id); drawPaths(camShowAll ? Object.keys(CAMP) : [id]); toast('Saved: program regenerated and checked.');
   });
   const sb = $('#simBtn'); if (sb) sb.onclick = () => simulate(id);
+  tpBox();
 }
 function physRow(ph) {
   const bar = (pct, lim) => `<span style="display:inline-block;width:70px;height:6px;background:var(--line);border-radius:3px;vertical-align:middle;margin:0 4px"><span style="display:block;height:6px;border-radius:3px;width:${Math.min(100, pct / lim * 100)}%;background:${pct > lim ? '#d50000' : '#257de0'}"></span></span>`;

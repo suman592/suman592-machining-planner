@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import hmac
 import json
 import os
@@ -53,6 +54,11 @@ class NewLicence(BaseModel):
 
 class Days(BaseModel):
     days: int = 365
+
+
+class ToolpassIn(BaseModel):
+    op: str
+    machine: str = "vmc_bt40_3ax"
 
 
 class AcceptIn(BaseModel):
@@ -539,6 +545,86 @@ def create_app(store: JobStore | None = None) -> FastAPI:
         if j.cam is None:
             raise HTTPException(404, "No CAM program generated yet.")
         return j.cam.summary()
+
+    # ---- tool-pass simulation (toolpass-simulation skill: verified Fanuc program, loads, FE stress, 3D page)
+    def _tp(job_id, op):
+        j = part_only(done_or_409(job_id))
+        r = j.toolpass.get(op)
+        if r is None:
+            raise HTTPException(404, "No tool-pass simulation for this operation yet.")
+        return j, r
+
+    def _tp_done(job_id, op):
+        j, r = _tp(job_id, op)
+        if r.status != "done":
+            raise HTTPException(409, r.error or "The simulation has not finished.")
+        return r
+
+    @app.get("/api/jobs/{job_id}/toolpass")
+    async def toolpass_list(job_id: str, machine: str = "vmc_bt40_3ax"):
+        """The plan's roughing operations, each with whether the simulation covers it (and why not)."""
+        from .camplan import build_plan
+        from .toolpass.bridge import simulatable
+        j = part_only(done_or_409(job_id))
+        if j.analysis.shape is None:
+            raise HTTPException(409, "This analysis came from the cache without its model: upload the file again.")
+        if machine not in _machines():
+            raise HTTPException(400, "Unknown machine profile.")
+        ops = await asyncio.to_thread(lambda: simulatable(j.analysis, build_plan(j.analysis.result, machine)))
+        return {"ops": [{**o, "run": j.toolpass[o["op"]].summary() if o["op"] in j.toolpass else None} for o in ops]}
+
+    @app.post("/api/jobs/{job_id}/toolpass")
+    async def toolpass_start(job_id: str, body: ToolpassIn, request: Request):
+        from .toolpass.run import ToolpassRun
+        j = part_only(done_or_409(job_id))
+        if j.analysis.shape is None:
+            raise HTTPException(409, "This analysis came from the cache without its model: upload the file again.")
+        if body.machine not in _machines():
+            raise HTTPException(400, "Unknown machine profile.")
+        from .camplan import build_plan
+        from .toolpass.bridge import _rough_op
+        op, _ = await asyncio.to_thread(lambda: _rough_op(build_plan(j.analysis.result, body.machine), body.op))
+        key = op.id if op is not None else body.op      # a feature id runs (and is kept) as its roughing operation
+        r = j.toolpass.get(key)
+        if r is not None and r.status in ("queued", "running"):
+            return r.summary()
+        r = j.toolpass[key] = ToolpassRun(key, body.machine)
+        u = request.state.user
+        if reg and u and not u["admin"]:
+            reg.log(u["id"], "toolpass", j.filename, body.op)
+        asyncio.get_running_loop().run_in_executor(None, r.run, j.analysis)
+        return r.summary()
+
+    @app.get("/api/jobs/{job_id}/toolpass/{op}")
+    def toolpass_get(job_id: str, op: str):
+        return _tp(job_id, op)[1].summary()
+
+    @app.get("/api/jobs/{job_id}/toolpass/{op}/data")
+    def toolpass_data(job_id: str, op: str):
+        return _tp_done(job_id, op).out["data"]
+
+    @app.get("/api/jobs/{job_id}/toolpass/{op}/page", response_class=HTMLResponse)
+    def toolpass_page(job_id: str, op: str):
+        from .toolpass import engine
+        r = _tp_done(job_id, op)
+        return HTMLResponse(engine.render(r.out["data"], three_src="/static/vendor/three.min.js", data_url="data"))
+
+    @app.get("/api/jobs/{job_id}/toolpass/{op}/offline")
+    def toolpass_offline(job_id: str, op: str):
+        """One self-contained HTML file (data and three.js inlined) that opens without the app."""
+        from .toolpass import engine
+        r = _tp_done(job_id, op)
+        page = engine.render(r.out["data"], three_src=str(WEB / "vendor" / "three.min.js"))
+        name = re.sub(r"[^\w.-]+", "_", f"{op}_toolpass_simulation").strip("_")
+        return Response(page, media_type="text/html",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.html"'})
+
+    @app.get("/api/jobs/{job_id}/toolpass/{op}/nc.zip")
+    def toolpass_zip(job_id: str, op: str):
+        r = _tp_done(job_id, op)
+        name = re.sub(r"[^\w.-]+", "_", f"{op}_toolpass_programs").strip("_")
+        return Response(r.zip_bytes(), media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.zip"'})
 
     @app.get("/api/jobs/{job_id}/cam/paths")
     def cam_paths(job_id: str):

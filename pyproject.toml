@@ -1,9 +1,9 @@
 [project]
 name = "mplanner"
-version = "0.8.0"
+version = "0.9.0"
 requires-python = ">=3.11"
 dependencies = ["cadquery-ocp>=7.8", "fastapi", "uvicorn[standard]", "python-multipart", "openpyxl", "pypdf", "pyyaml", "mcp>=2.3", "huggingface_hub>=0.30", "json5", "pyclipper", "anthropic>=0.40",
-    "numpy", "scipy", "matplotlib", "opencamlib>=2023.1.11; python_version < '3.12'"]
+    "numpy", "scipy", "matplotlib", "shapely>=2.1", "numba>=0.59", "opencamlib>=2023.1.11; python_version < '3.12'"]
 
 [project.optional-dependencies]
 dev = ["pytest", "httpx", "ruff", "playwright", "pytest-timeout"]
@@ -14,13 +14,18 @@ markers = ["golden: uses private customer parts (skipped when absent)", "e2e: br
 
 [tool.ruff]
 line-length = 130
+extend-exclude = ["tests/toolpass_ref"]   # the skill's original engine, kept verbatim as the reference for the port test
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]
 ignore = ["E501", "E731", "E741"]
 
+[tool.ruff.lint.per-file-ignores]
+# the tool-pass engine is kept as written in the toolpass-simulation skill (compact one-line style)
+"mplanner/toolpass/{engine,fe,nc_reader}.py" = ["E401", "E701", "E702", "E703", "W291", "F841"]
+
 [tool.setuptools.packages.find]
 include = ["mplanner*"]
 
 [tool.setuptools.package-data]
-mplanner = ["data/*.yaml"]
+mplanner = ["data/*.yaml", "toolpass/template.html"]

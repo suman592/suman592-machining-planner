@@ -3,7 +3,7 @@ import math
 import pathlib
 
 import pytest
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 from OCP.IFSelect import IFSelect_RetDone
@@ -261,3 +261,21 @@ def part_45_spotface(tmp_path):
     s = cut(s, cyl(tuple(c[i] + 5 * n[i] for i in range(3)), down, 2.5, 5 + 1.5))   # Ø5 ↓1.5 below the bevel
     s = cut(s, cyl((20, -1, 15), (0, 1, 0), 3, 22))
     return write_step(s, tmp_path / "bevel_spotface.step")
+
+
+def rounded_rect_prism(x0, z0, w, h, r, y0, depth):
+    """Prism along +Y with a W x H rounded-rectangle section (corner radius r): a pocket cutter."""
+    t = BRepAlgoAPI_Fuse(box(x0 + r, y0, z0, w - 2 * r, depth, h), box(x0, y0, z0 + r, w, depth, h - 2 * r)).Shape()
+    for cx, cz in ((x0 + r, z0 + r), (x0 + w - r, z0 + r), (x0 + r, z0 + h - r), (x0 + w - r, z0 + h - r)):
+        t = BRepAlgoAPI_Fuse(t, cyl((cx, y0, cz), (0, 1, 0), r, depth)).Shape()
+    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+    u = ShapeUpgrade_UnifySameDomain(t, True, True, False)
+    u.Build()
+    return u.Shape()
+
+
+@pytest.fixture
+def part_toolpass(tmp_path):
+    """Block 90x30x50 (top at Y=30): closed 28x20 R5 pocket 12 deep, and a through bore Ø20 at (65, 25)."""
+    s = cut(box(0, 0, 0, 90, 30, 50), rounded_rect_prism(10, 15, 28, 20, 5, 18, 13), cyl((65, -1, 25), (0, 1, 0), 10, 32))
+    return write_step(s, tmp_path / "toolpass.step")
