@@ -5,6 +5,7 @@ the affected programs are regenerated and re-verified.
 """
 from __future__ import annotations
 
+import copy
 import io
 import threading
 import time
@@ -12,7 +13,7 @@ import zipfile
 
 import numpy as np
 
-from . import access, aistrategy, camgeo, camplan, cycletime, post, stocksim
+from . import access, aistrategy, camgeo, camplan, cycletime, jobsetup, post, stocksim
 from .camplan import DRILLING
 
 MAX_VIEW_PTS = 4000
@@ -20,10 +21,14 @@ MAX_STOCK_SIDE = 220
 
 
 class CamRun:
-    def __init__(self, machine="vmc_bt40_3ax", dynamic=True, ai=False, note=""):
+    def __init__(self, machine="vmc_bt40_3ax", dynamic=True, ai=False, note="", setup=None, solid=None):
         self.opts = {"machine": machine, "dynamic": dynamic, "ai": ai, "note": note}
         self.status, self.stage, self.error = "running", "Planning operations", None
+        self.setup_cfg, self.solid = setup or jobsetup.JobSetup(), solid     # stock, WCS / MCS (memory only)
+        self.job = None                                                      # jobsetup.Resolved
         self.plan = self.paths = None
+        self.raw = {}                                                        # toolpaths before fitting to the stock
+        self.maps = {}                                                       # setup id -> (frame, grid, height map)
         self.programs, self.reports = {}, {}
         self.sim, self.stock, self.load = {}, {}, {}
         self.access = []
@@ -39,19 +44,25 @@ class CamRun:
                 self.stage = "Claude strategy pass"
                 self.ai = aistrategy.refine(an, self.plan, note=self.opts["note"])
                 self.ai = {k: v for k, v in self.ai.items() if k != "plan"}
+            self.stage = "Setting up stock and datums"
+            self.job = jobsetup.resolve(self.setup_cfg, an, self.plan.machine, self.plan.setups, self.solid)
+            jobsetup.add_stock_ops(self.plan, an, self.job)
             self.stage = "Generating toolpaths"
-            self.paths = camgeo.generate(an, self.plan)
+            self.raw = camgeo.generate(an, self.plan, self.job)
             self.stage = "Checking hole access"
-            self.access = access.resolve(an, self.plan, self.paths)
-            self.stage = "Post-processing and verifying"
-            self._post_all(an)
+            self.access = access.resolve(an, self.plan, self.raw)
+            self.job.update(an, self.plan.setups)
+            for s in self.plan.setups:
+                s.wcs = self.job.datum(s).code
             self.stage = "Simulating stock removal"
             self._simulate(an)
+            self.stage = "Post-processing and verifying"
+            self._post_all(an)
             if self.opts["ai"] and aistrategy.available():
                 self.stage = "Claude review of the programs"
                 try:
                     self.review = aistrategy.review(self.plan, self.reports, sim=self.sim, load=self.load,
-                                                    access=self.access)
+                                                    access=self.access, job=self.job)
                 except Exception as e:  # noqa: BLE001 - the review is advisory
                     self.review = {"approve": None, "findings": [{"severity": "info", "message": f"Review not available: {e}"}]}
             self.status, self.stage = "done", "Done"
@@ -63,19 +74,62 @@ class CamRun:
         for s in self.plan.setups:
             if only and s.id not in only:
                 continue
-            g = post.program(self.plan, s, self.paths, an.result["bbox"])
+            d = self.job.datum(s)
+            g = post.program(self.plan, s, self.paths, an.result["bbox"], datum=d, stock=self.job.stock)
             self.programs[s.id] = g
-            self.reports[s.id] = post.verify(g, self.plan.machine, part_size=an.result["size"])
+            lo, hi = self.job.stock.bounds(d.R if d.direct else d.frame.R)
+            rep = post.verify(g, self.plan.machine, part_size=(hi - lo).tolist(), z_top=d.z_part_top)
+            cut = [o for o in s.operations if not o.needs_data]
+            extra = [{"sev": c["sev"], "line": 0, "msg": c["msg"]} for c in d.checks]
+            extra += jobsetup.check_program(d, cut, rep["stats"], self.setup_cfg, self.plan.machine)
+            extra += self._skipped_roughing(s)
+            rep["items"] = extra + rep["items"]
+            rep["errors"] += sum(i["sev"] == "error" for i in extra)
+            rep["warnings"] += sum(i["sev"] == "warn" for i in extra)
+            rep["ok"] = rep["errors"] == 0
+            self.reports[s.id] = rep
             self.reports[s.id]["cycle"] = cycletime.estimate(g, self.plan.machine)
 
-    def _simulate(self, an, only=None):
-        """Stock-removal simulation per setup: gouges, rapids into stock, rest stock, engagement → chip load."""
-        for s in self.plan.setups:
-            if only and s.id not in only:
+    def _skipped_roughing(self, s) -> list[dict]:
+        """Programmed operations that follow a skipped one: its material is still there on the machine."""
+        done = (self.sim.get(s.id) or {}).get("ops", {})
+        ops = s.operations
+        out = []
+        for i, o in enumerate(ops):
+            vol = (done.get(o.id) or {}).get("removed_cm3") or 0
+            if not o.needs_data or vol < 0.02:
                 continue
+            later = [q.id for q in ops[i + 1:] if not q.needs_data and self.paths.get(q.id) and
+                     (set(q.feature_ids) & set(o.feature_ids) or o.kind in ("stock_face", "stock_contour"))]
+            if later:
+                out.append({"sev": "warn", "line": 0, "msg": f"{o.id} is not programmed (no cutting data) and leaves "
+                            f"{vol:g} cm³: {', '.join(later[:6])}{' …' if len(later) > 6 else ''} would cut into it. "
+                            "Enter its cutting data before running this program."})
+        return out
+
+    def _simulate(self, an, start=None) -> list[str]:
+        """Stock-removal simulation per setup, each from what the earlier ones left: fits the paths to the material
+        that is there, then reports gouges, rapids into stock, rest stock and engagement → chip load.
+        start: first setup to run (its followers depend on it). Returns the setups simulated."""
+        carry, ran = self.setup_cfg.carry_over, []
+        self.paths = self.paths or {}
+        for s in self.plan.setups:
+            if start and s.id == start:
+                start = None
+            if start:
+                continue
+            ran.append(s.id)
             eng = {}
-            rep, st = stocksim.simulate_setup(an, self.plan, s, self.paths, keep=True, engagement=eng)
+            for o in s.operations:
+                self.paths.pop(o.id, None)
+                if o.id in self.raw:
+                    self.paths[o.id] = copy.deepcopy(self.raw[o.id])
+            k = self.plan.setups.index(s)
+            prior = [self.maps[t.id] for t in self.plan.setups[:k] if t.id in self.maps] if carry else None
+            rep, st = stocksim.simulate_setup(an, self.plan, s, self.paths, keep=True, engagement=eng, job=self.job,
+                                              prior=prior, fit=True)
             fr = camgeo.make_frame(s.approach, an.result["bbox"])
+            self.maps[s.id] = (fr, st.grid, st.h)
             for o in s.operations:
                 moves = eng.get(o.id)
                 if not moves:
@@ -96,6 +150,7 @@ class CamRun:
                 self.load[o.id] = {"summary": summ, "view": vis}
             self.sim[s.id] = rep
             self.stock[s.id] = self._stock_view(st, fr)
+        return ran
 
     @staticmethod
     def _stock_view(st, fr) -> dict:
@@ -149,9 +204,9 @@ class CamRun:
                                         setups=[camplan.SetupPlan(**{**s.model_dump(exclude={"operations"}),
                                                                      "operations": [op]})
                                                 for s in self.plan.setups if s.id == op.setup_id])
-            self.paths.update(camgeo.generate(an, sub))
-            self._post_all(an, only={op.setup_id})
-            self._simulate(an, only={op.setup_id})
+            self.raw.update(camgeo.generate(an, sub, self.job))
+            ran = self._simulate(an, start=op.setup_id)
+            self._post_all(an, only=set(ran))
             return op
 
     # ---------------- outputs ----------------
@@ -186,7 +241,9 @@ class CamRun:
                 "machine": self.plan.machine.model_dump(), "warnings": self.plan.warnings, "notes": self.plan.notes,
                 "setups": [{"id": s.id, "name": s.name, "wcs": s.wcs, "tilt_deg": s.tilt_deg, "approach": s.approach,
                             "ops": [o.id for o in s.operations], "report": self.reports.get(s.id),
-                            "sim": self.sim.get(s.id)} for s in self.plan.setups],
+                            "datum": self.job.datum(s).to_dict(), "sim": self.sim.get(s.id)} for s in self.plan.setups],
+                "stock": {**self.job.stock.summary(), "carry_over": self.setup_cfg.carry_over},
+                "table": self.setup_cfg.table.model_dump(),
                 "ops": ops, "totals": tot, "access": self.access, "ai": self.ai, "review": self.review,
                 "ai_available": aistrategy.available()}
 
@@ -223,8 +280,14 @@ class CamRun:
                 z.writestr(f"{part_name}_{sid}.nc", g)
             lines = [f"{part_name} – NC programs generated by Machining Planner", "",
                      "VERIFY EVERY PROGRAM IN YOUR CAM / NC SIMULATION BEFORE MACHINING.",
-                     "Toolpaths are generated for proposal and review; they are checked against machine limits but",
-                     "not against fixtures, clamps or the stock model.", "",
+                     "Toolpaths are generated for proposal and review. They are checked against machine limits and simulated",
+                     "on the raw stock below (each setup starts from what the earlier ones left), not against fixtures or",
+                     "clamps. Operations without cutting data are left out of the programs but count as cut in the simulation.",
+                     "", f"Stock: {self.job.stock.label}", *[f"   ! {w}" for w in self.job.stock.warnings], "",
+                     "Datums (origin; planned work-offset register X Y Z - set the real values by probing):",
+                     *[f"   {s.id}: {d.code}, {d.origin_text}" + ("" if d.base == s.id else f" (clamping of {d.base}, G68.2)")
+                       + (", register " + " ".join(f"{v:.3f}" for v in d.register) if d.register is not None else "")
+                       for s in self.plan.setups for d in [self.job.datum(s)]], "",
                      f"Machine profile: {self.plan.machine.name}", f"Strategy source: {self.plan.source}", ""]
             for sid, r in self.reports.items():
                 lines.append(f"{sid}: {'OK' if r['ok'] else 'ERRORS'} – {r['errors']} error(s), {r['warnings']} warning(s), "

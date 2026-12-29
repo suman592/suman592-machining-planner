@@ -1,6 +1,7 @@
 """Stock-removal simulation on a height map (2.5D / 3-axis), one map per setup in the setup frame.
 
-The stock is the part's bounding block (top at Z0 in the setup frame). Every move of the setup's programs
+The stock is the job's raw stock (jobsetup), less what the earlier setups removed; without a job setup it is the
+part's bounding block (top at Z0 in the setup frame). Every move of the setup's programs
 lowers the map under the tool shape (flat, bull-nose, ball, drill point). Compared with the part's own
 height map (its top-visible surface from the tool side) this gives:
 
@@ -10,8 +11,11 @@ height map (its top-visible surface from the tool side) this gives:
 * rapids that run into material,
 * radial engagement ae/D for every cut step (used for the chip-load map).
 
-Limits, stated in every report: each setup starts from the full block (material removed by earlier setups from
-other sides is not carried over, so results are on the safe side), and undercuts are not modelled.
+With a job setup the paths are also fitted to the material that is really there: retract planes above the highest
+stock, and rapids that would drop into material become feed moves (fit=True).
+
+Limits, stated in every report: undercuts are not modelled (material is assumed below every stock surface, so
+results are on the safe side).
 """
 from __future__ import annotations
 
@@ -97,10 +101,13 @@ def _corners_local(frame, b):
 
 
 
-def stock_grid(an, frame, cell=None) -> Grid:
+def stock_grid(an, frame, cell=None, extra=None) -> Grid:
+    """Grid over the part's bounding box; extra: model points (the raw stock) it has to cover as well."""
     b = an.result["bbox"]
     corners = np.array([[x, y, z] for x in (b[0], b[3]) for y in (b[1], b[4]) for z in (b[2], b[5])])
     loc = frame.local(corners)
+    if extra is not None:
+        loc = np.vstack([loc, frame.local(extra)])
     lo, hi = loc.min(0), loc.max(0)
     sx, sy = hi[0] - lo[0], hi[1] - lo[1]
     if cell is None:
@@ -109,15 +116,17 @@ def stock_grid(an, frame, cell=None) -> Grid:
     return Grid(float(lo[0]), float(lo[1]), float(cell), nx, ny, float(lo[2]))
 
 
-def part_heightfield(an, frame, cell=None):
+def part_heightfield(an, frame, cell=None, grid=None):
     """(grid, H): top-visible part surface in the setup frame; cells with no part surface = stock bottom."""
-    g = stock_grid(an, frame, cell)
+    g = grid or stock_grid(an, frame, cell)
+    return g, rasterise(((frame.local(p), t) for p, t in (triangulation(f.face) for f in an.faces)
+                         if p is not None and len(t)), g)
+
+
+def rasterise(patches, g: Grid) -> np.ndarray:
+    """Highest surface point per grid cell of triangle patches [(points in the setup frame, triangles)]."""
     H = np.full((g.ny, g.nx), -np.inf)
-    for f in an.faces:
-        pts, tris = triangulation(f.face)
-        if pts is None or not len(tris):
-            continue
-        P = frame.local(pts)
+    for P, tris in patches:
         A, B, C = P[tris[:, 0]], P[tris[:, 1]], P[tris[:, 2]]
         n_z = (B[:, 0] - A[:, 0]) * (C[:, 1] - A[:, 1]) - (B[:, 1] - A[:, 1]) * (C[:, 0] - A[:, 0])
         keep = np.abs(n_z) > 1e-9                      # vertical walls add nothing to a height map
@@ -143,7 +152,45 @@ def part_heightfield(an, frame, cell=None):
                 sub = H[j0[k]:j1[k], i0[k]:i1[k]]
                 sub[m] = np.maximum(sub[m], z[m])
     H[~np.isfinite(H)] = g.z_bottom
-    return g, np.maximum(H, g.z_bottom)
+    return np.maximum(H, g.z_bottom)
+
+
+def carve(h, g: Grid, frame, prior, dz=None):
+    """Lower a fresh stock map by what earlier setups removed. prior: [(frame, grid, h)] of those setups.
+
+    A point is gone when it lies above the final height map of any earlier setup. Every column is walked down from
+    its top until the first point that is still there, then refined by bisection."""
+    if not prior:
+        return h
+    dz = dz or min(0.25, g.cell)
+    X, Y = g.centres(0, g.nx, 0, g.ny)
+    X, Y, z = X.ravel(), Y.ravel(), h.ravel().copy()
+    idx = np.nonzero(z > g.z_bottom + 1e-6)[0]
+
+    def gone(i, zz):
+        M = frame.model(np.c_[X[i], Y[i], zz])
+        out = np.zeros(len(i), bool)
+        for fr, pg, ph in prior:
+            q = fr.local(M)
+            a = np.floor((q[:, 0] - pg.x0) / pg.cell).astype(int)
+            b = np.floor((q[:, 1] - pg.y0) / pg.cell).astype(int)
+            ok = (a >= 0) & (b >= 0) & (a < pg.nx) & (b < pg.ny)
+            out[ok] |= q[ok, 2] > ph[b[ok], a[ok]] + 1e-6
+        return out
+    idx = idx[gone(idx, z[idx] - 2e-3)]
+    while len(idx):
+        z[idx] = np.maximum(z[idx] - dz, g.z_bottom)
+        still = gone(idx, z[idx] - 2e-3) & (z[idx] > g.z_bottom + 1e-6)
+        stop = idx[~still]
+        stop = stop[z[stop] > g.z_bottom + 1e-6]
+        lo, hi = z[stop].copy(), z[stop] + dz                # solid at lo, removed at hi
+        for _ in range(6):
+            mid = (lo + hi) / 2
+            m = gone(stop, mid - 2e-3)
+            hi, lo = np.where(m, mid, hi), np.where(m, lo, mid)
+        z[stop] = lo
+        idx = idx[still]
+    return z.reshape(h.shape)
 
 
 # ---------------- stock ----------------
@@ -257,10 +304,23 @@ class Stock:
         oi = self._op_index(op_id)
         self._stamp([x, y, zbot], [x, y, zbot], tool, oi)
 
+    def top_at(self, x, y, R) -> float:
+        """Highest material under a tool of radius R standing at x, y."""
+        g = self.grid
+        i0, i1 = max(0, int((x - R - g.x0) / g.cell)), min(g.nx, int((x + R - g.x0) / g.cell) + 1)
+        j0, j1 = max(0, int((y - R - g.y0) / g.cell)), min(g.ny, int((y + R - g.y0) / g.cell) + 1)
+        if i1 <= i0 or j1 <= j0:
+            return g.z_bottom
+        X, Y = g.centres(i0, i1, j0, j1)
+        m = np.hypot(X - x, Y - y) <= R
+        return float(self.h[j0:j1, i0:i1][m].max()) if m.any() else g.z_bottom
+
 
 # ---------------- setup simulation ----------------
 def _min3(a):
-    p = np.pad(a, 1, mode="edge")
+    """Lowest of each cell and its neighbours. Beyond the grid there is nothing, so an edge cell has a low neighbour
+    like any other wall cell."""
+    p = np.pad(a, 1, mode="constant", constant_values=a.min())
     out = a.copy()
     for dj in (0, 1, 2):
         for di in (0, 1, 2):
@@ -288,13 +348,61 @@ def _cluster(cells, depth, owner, ops, g, frame, n=10):
     return out
 
 
-def simulate_setup(an, plan, setup, paths, cell=None, keep=False, engagement=None):
-    """Simulate one setup. engagement: optional dict filled with {op_id: [per-move arrays of ae/D]}."""
+def _fit_rapid(P, st: Stock, R: float, clear0: float, clear: float):
+    """One rapid polyline against the stock as it stands: [(kind, points)], lifted to the retract plane, with the
+    part of a straight descent that would enter material turned into a feed move. Returns (moves, metres of feed)."""
+    P = [list(map(float, p)) for p in P]
+    for p in P:
+        if p[2] >= clear0 - 1e-6:
+            p[2] += clear - clear0
+    Q = [P[0]]
+    for a, b in zip(P[:-1], P[1:]):                          # traverses that would hit material go over it
+        L = float(np.hypot(b[0] - a[0], b[1] - a[1]))
+        if L > 1e-6 and min(a[2], b[2]) < clear - 1e-6:
+            n = max(2, int(L / max(st.grid.cell, R / 2)) + 1)
+            if any(st.top_at(a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), R) >
+                   a[2] + t * (b[2] - a[2]) + RAPID_TOL for t in np.linspace(0, 1, n)):
+                Q += [[a[0], a[1], clear], [b[0], b[1], clear]]
+        Q.append(b)
+    P = Q
+    out, cur, slow = [], [P[0]], 0.0
+    for a, b in zip(P[:-1], P[1:]):
+        if abs(a[0] - b[0]) < 1e-6 and abs(a[1] - b[1]) < 1e-6 and b[2] < a[2] - 1e-9:
+            top = st.top_at(b[0], b[1], R)
+            if top > b[2] + RAPID_TOL:
+                z = min(top + 2.0, a[2])
+                if a[2] - z > 1e-6:
+                    cur.append([b[0], b[1], z])
+                if len(cur) > 1:
+                    out.append(("rapid", cur))
+                out.append(("plunge", [cur[-1], b]))
+                slow += z - b[2]
+                cur = [b]
+                continue
+        cur.append(b)
+    if len(cur) > 1:
+        out.append(("rapid", cur))
+    return out, slow
+
+
+def simulate_setup(an, plan, setup, paths, cell=None, keep=False, engagement=None, job=None, prior=None, fit=False):
+    """Simulate one setup. engagement: optional dict filled with {op_id: [per-move arrays of ae/D]}.
+
+    job: jobsetup.Resolved (raw stock); prior: [(frame, grid, h)] of the setups already run; fit: adapt the paths to
+    the material that is there (retract plane, R planes, descents) — changes the paths in place."""
     from .camgeo import make_frame
 
     frame = make_frame(setup.approach, an.result["bbox"])
-    g, part = part_heightfield(an, frame, cell)
-    st = Stock(g, part)
+    if job is None:
+        g, part = part_heightfield(an, frame, cell)
+        st = Stock(g, part)
+    else:
+        g = stock_grid(an, frame, cell, job.stock.mesh.pts)
+        _, part = part_heightfield(an, frame, grid=g)
+        raw = rasterise([(frame.local(job.stock.mesh.pts), job.stock.mesh.tris)], g)
+        # a gouge of an earlier setup is reported there; here (and against map resolution) the part itself is whole
+        st = Stock(g, part, h=np.maximum(carve(raw, g, frame, prior), part))
+    h0 = st.h.copy()
     kinds = {o.id: o.kind for o in setup.operations}
     for o in setup.operations:
         pa = paths.get(o.id)
@@ -302,14 +410,46 @@ def simulate_setup(an, plan, setup, paths, cell=None, keep=False, engagement=Non
             continue
         tool = ToolShape.from_ref(o.tool)
         st._op_index(o.id)
+        clear0 = o.params.clearance
+        clear = max(clear0, float(st.h.max()) + clear0) if fit else clear0
+        if fit:
+            pa.clear = clear
         if o.kind in DRILLING and pa.cycle:
-            for x, y, _zt, zb in pa.cycle["points"]:
+            rs, dr = [], pa.cycle.get("r") or 2.0
+            for x, y, zt, zb in pa.cycle["points"]:
+                top, r_plane = st.top_at(x, y, max(tool.R - g.cell / 2, 0.05)), zt + dr
+                if top > r_plane + RAPID_TOL:                # the rapid to the R plane would enter material
+                    if fit:                                  # start the feed above what is still there
+                        r_plane = round(min(top + dr, clear), 3)
+                    elif len(st.rapid_hits) < 50:
+                        st.rapid_hits.append({"op": o.id, "from": [x, y, clear], "to": [x, y, r_plane],
+                                              "depth": round(top - r_plane, 2)})
+                rs.append(r_plane)
                 st.drill(x, y, zb, tool, o.id)
+            if fit:
+                pa.cycle["R"] = rs
+                if any(r > q[2] + dr + 1e-3 for r, q in zip(rs, pa.cycle["points"])):
+                    pa.warnings.append("Material still lies above the hole entry: the feed starts above it (R plane "
+                                       "raised). Machine that stock first where you can.")
             continue
-        per_move = []
+        per_move, moves, slow = [], [], 0.0
         for mv in pa.moves:
-            e = st.cut(mv["p"], tool, o.id, rapid=(mv["k"] == "rapid"))
-            per_move.append({"k": mv["k"], "eng": e, "pts": st.last_pts})
+            todo = [(mv["k"], mv["p"])]
+            if fit and mv["k"] == "rapid":
+                todo, s = _fit_rapid(mv["p"], st, tool.R, clear0, clear)
+                slow += s
+            elif fit and clear > clear0:
+                todo = [(mv["k"], [[q[0], q[1], q[2] + (clear - clear0 if q[2] >= clear0 - 1e-6 else 0.0)]
+                                   for q in mv["p"]])]
+            for k, pts in todo:
+                e = st.cut(pts, tool, o.id, rapid=(k == "rapid"))
+                per_move.append({"k": k, "eng": e, "pts": st.last_pts})
+                moves.append({"k": k, "p": [list(map(float, q)) for q in pts]})
+        if fit:
+            pa.moves = moves
+            pa.finish()
+            if slow > 0.5:
+                pa.warnings.append(f"{slow:.1f} mm of approach runs in feed, because raw stock is still in the way there.")
         if engagement is not None:
             engagement[o.id] = per_move
     rest = st.h - part
@@ -325,7 +465,7 @@ def simulate_setup(an, plan, setup, paths, cell=None, keep=False, engagement=Non
     ec = np.nonzero((gouge > GOUGE_TOL) & intended)
     rep = {
         "setup": setup.id, "grid": g.meta(),
-        "removed_cm3": round(float((0 - st.h).sum()) * g.cell ** 2 / 1000, 2),
+        "removed_cm3": round(float((h0 - st.h).sum()) * g.cell ** 2 / 1000, 2),
         "ops": {k: {"removed_cm3": round(v, 3)} for k, v in st.removed.items()},
         "rest": {"max_mm": round(float(rest.max()), 2),
                  "over_0_5_pct": round(100.0 * float(np.mean(rest > 0.5)), 1),
@@ -336,8 +476,12 @@ def simulate_setup(an, plan, setup, paths, cell=None, keep=False, engagement=Non
         "edge_breaks": {"count": int(len(ec[0])), "area_mm2": round(len(ec[0]) * g.cell ** 2, 2),
                         "max_depth": round(float(gouge[ec].max()), 3) if len(ec[0]) else 0.0},
         "rapid_hits": st.rapid_hits,
-        "limits": "Starts from the full block in every setup (earlier setups from other sides are not carried "
-                  "over); undercuts are not modelled; resolution %.2f mm (wall errors smaller than one cell are not "
-                  "detected)." % g.cell,
+        "start": ("raw stock less what the earlier setups removed" if prior else "raw stock") if job is not None
+                 else "full block",
+        "start_top_mm": round(float(h0.max()), 2),
+        "limits": ("Starts from " + (("the raw stock less what the earlier setups removed" if prior else
+                                      "the raw stock") if job is not None else "the full block") +
+                   "; operations still waiting for cutting data count as cut; undercuts are not modelled; resolution "
+                   "%.2f mm (wall errors smaller than one cell are not detected)." % g.cell),
     }
     return (rep, st) if keep else (rep, None)

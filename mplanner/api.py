@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from . import ctdata
 from . import licensing as lic
+from . import jobsetup
 from .camrun import CamRun
 from .excel import build_workbook
 from .jobs import JobStore
@@ -519,6 +520,61 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             raise HTTPException(400, str(e))
         return _assessment(j, body.machine)
 
+    # ---- job setup: raw stock, WCS and MCS per setup
+    def _resolve_setup(j, machine, cfg):
+        M = _machines()
+        if machine not in M:
+            raise HTTPException(400, "Unknown machine profile.")
+        return jobsetup.resolve(cfg, j.analysis, M[machine], None, j.stock_shape)
+
+    def _setup_job(job_id):
+        j = part_only(done_or_409(job_id))
+        if j.analysis.shape is None:
+            raise HTTPException(409, "This analysis came from the cache without its model: upload the file again.")
+        return j
+
+    def _setup_view(j, machine, cfg):
+        try:
+            v = jobsetup.preview(_resolve_setup(j, machine, cfg), j.analysis)
+        except jobsetup.SetupError as e:
+            raise HTTPException(400, str(e))
+        return {**v, "solid": j.stock_name, "saved": j.setup is not None}
+
+    @app.get("/api/jobs/{job_id}/setup")
+    def setup_get(job_id: str, machine: str = "vmc_bt40_3ax"):
+        j = _setup_job(job_id)
+        return _setup_view(j, machine, j.setup)
+
+    @app.put("/api/jobs/{job_id}/setup")
+    def setup_put(job_id: str, body: jobsetup.JobSetup, machine: str = "vmc_bt40_3ax"):
+        j = _setup_job(job_id)
+        v = _setup_view(j, machine, body)                    # refused setups are not saved
+        j.setup = body
+        return {**v, "saved": True}
+
+    @app.delete("/api/jobs/{job_id}/setup")
+    def setup_reset(job_id: str, machine: str = "vmc_bt40_3ax"):
+        j = _setup_job(job_id)
+        j.setup = None
+        return _setup_view(j, machine, None)
+
+    @app.post("/api/jobs/{job_id}/stock")
+    async def stock_upload(job_id: str, model: UploadFile = File(...)):
+        """Casting / forging model. Kept in memory with the job, never stored."""
+        j = _setup_job(job_id)
+        name = pathlib.Path(model.filename or "stock.step").name
+        if pathlib.Path(name).suffix.lower() not in ALLOWED:
+            raise HTTPException(400, "Unsupported file type. Upload STEP, STP, IGES or IGS.")
+        data = await model.read()
+        if len(data) > MAX_BYTES:
+            raise HTTPException(400, "The model is larger than 20 MB.")
+        try:
+            shape = await asyncio.to_thread(jobsetup.load_solid, data, name)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        j.stock_shape, j.stock_name = shape, name[:80]
+        return {"solid": j.stock_name}
+
     @app.post("/api/jobs/{job_id}/cam")
     async def cam_start(job_id: str, body: CamRequest, request: Request):
         j = part_only(done_or_409(job_id))
@@ -532,7 +588,11 @@ def create_app(store: JobStore | None = None) -> FastAPI:
                                                              if i["severity"] == "critical") + ". Fix this first.")
         if j.cam is not None and j.cam.status == "running":
             return j.cam.summary()
-        j.cam = CamRun(body.machine, body.dynamic, body.ai, body.note[:1000])
+        try:                                                 # a setup that cannot work is refused here, with the reason
+            await asyncio.to_thread(_resolve_setup, j, body.machine, j.setup)
+        except jobsetup.SetupError as e:
+            raise HTTPException(400, f"Job setup: {e}")
+        j.cam = CamRun(body.machine, body.dynamic, body.ai, body.note[:1000], setup=j.setup, solid=j.stock_shape)
         u = request.state.user
         if reg and u and not u["admin"]:
             reg.log(u["id"], "cam", j.filename, f"{body.machine}{' +AI' if body.ai else ''}")
@@ -667,7 +727,7 @@ def create_app(store: JobStore | None = None) -> FastAPI:
             raise HTTPException(409, "The CAM run has not finished.")
         from .fusion_export import script
         stem = pathlib.Path(j.filename).stem
-        return Response(script(j.cam.plan, j.cam.paths, j.analysis.result), media_type="text/x-python",
+        return Response(script(j.cam.plan, j.cam.paths, j.analysis.result, j.cam.job), media_type="text/x-python",
                         headers=attachment(stem + "_fusion_setup.py"))
 
     @app.get("/api/jobs/{job_id}/cam/gcode.zip")

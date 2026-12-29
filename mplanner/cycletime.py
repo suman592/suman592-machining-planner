@@ -123,7 +123,7 @@ def estimate(gcode: str, machine) -> dict:
             out["tool_changes"] += 1
             book("tool_change_s", tc)
             continue
-        if 28 in g or 53 in g:                       # machine-home moves: not part of the cut
+        if 28 in g or 53 in g or 68.2 in g or 53.1 in g:     # home moves and tilted-plane set-up: not part of the cut
             continue
         if "F" in vals:
             F = vals["F"]

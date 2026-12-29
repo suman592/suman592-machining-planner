@@ -100,6 +100,15 @@ def mesh_shape(shape) -> None:
     BRepMesh_IncrementalMesh(shape, MESH_DEFLECTION, False, MESH_ANGLE, True)
 
 
+ensure_mesh = mesh_shape
+
+
+def iter_faces(shape):
+    m = face_map(shape)
+    for i in range(1, m.Extent() + 1):
+        yield TopoDS.Face(m.FindKey(i))
+
+
 def triangulation(face):
     """Return (points Nx3, triangles Mx3 0-based, correctly oriented) or (None, None)."""
     loc = TopLoc_Location()

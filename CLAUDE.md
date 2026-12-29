@@ -18,5 +18,6 @@ Owner: Suman Chandra (CERATIZIT India). Users: CERATIZIT project engineers doing
 - `mplanner/geometry.py` load + face table + ray casting (OpenCascade via cadquery-ocp)
 - `mplanner/features.py` feature recognition; `setups.py` setups; `tooling.py` CERATIZIT tool rules
 - `mplanner/drawing.py` PDF material/tolerance/thread reader; `materials.py` + `data/materials.yaml` ISO subgroup library
+- `mplanner/jobsetup.py` raw stock, WCS / MCS per setup (Datum converts toolpath frame → NC program), stock-removal ops
 - `mplanner/pipeline.py` orchestration; `api.py` FastAPI; `mcp_server.py` MCP tools; `jobs.py` job store
 - `web/` viewer (three.js r128 vendored, no build step)

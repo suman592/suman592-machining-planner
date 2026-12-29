@@ -1,8 +1,8 @@
 """Post-processor (Fanuc-style ISO G-code) and the deterministic G-code verifier.
 
 One program per setup. Operations flagged needs_data, special or external are listed as comments
-and not cut. Tilted setups: G68.2 / G53.1 on 5-axis machines; on 3-axis machines the program is
-written in the setup frame with a fixture note.
+and not cut. Coordinates are written in the setup's WCS (jobsetup.Datum). Where the tool axis is not the WCS Z,
+the tilted plane is set by G68.2 / G53.1 after every tool change and cancelled by G69 before the next one.
 """
 from __future__ import annotations
 
@@ -22,8 +22,14 @@ def _f(v):
     return "0." if s in ("-0", "0", "") else (s if "." in s else s + ".")
 
 
+def _c(text):
+    """Comment text a Fanuc control accepts: plain capitals, no nested brackets."""
+    s = str(text).upper().replace("×", "X").replace("Ø", "D").replace("°", " DEG").replace("–", "-").replace("(", "- ")
+    return re.sub(r"[^\x20-\x7e]", "", s.replace(")", ""))[:110]
+
+
 def euler_zxz(R):
-    """Fanuc G68.2 I J K (Euler Z-X-Z, degrees) for a setup frame whose rows are local axes in model space."""
+    """Fanuc G68.2 I J K (Euler Z-X-Z, degrees) for a tilted plane whose rows are its axes in WCS coordinates."""
     M = R.T  # columns = local axes
     beta = math.degrees(math.acos(max(-1.0, min(1.0, M[2][2]))))
     if abs(M[2][2]) > 0.999999:
@@ -34,23 +40,41 @@ def euler_zxz(R):
     return round(alpha, 3), round(beta, 3), round(gamma, 3)
 
 
-def program(plan, setup, paths, bbox, number=1000) -> str:
-    m = plan.machine
+def default_datum(plan, setup, bbox):
+    """Datum without a job setup: part lower-left corner, Z0 = part top; tilted planes on 5-axis from the top WCS."""
+    from .jobsetup import PARALLEL, Datum
     frame = make_frame(setup.approach, bbox)
+    ref = make_frame([0, 0, 1], bbox) if setup.tilt_deg > 0.5 and plan.machine.axes >= 5 else frame
+    return Datum(setup.id, setup.id, setup.wcs, ref.R, ref.origin, frame, float(frame.R[2] @ ref.R[2]) > PARALLEL,
+                 "part box front-left, top")
+
+
+def program(plan, setup, paths, bbox, number=1000, datum=None, stock=None) -> str:
+    m = plan.machine
+    dat = datum or default_datum(plan, setup, bbox)
+    wcs, P = dat.code, dat.program
     onum = number + int(re.sub(r"\D", "", setup.id) or 0)
     L = ["%", f"O{onum:04d} ({plan.part[:40].upper()} {setup.id})",
          f"({HEADER_NOTE})", f"(MACHINE: {m.name.upper()[:60]})",
-         f"(SETUP {setup.id}: {setup.name.upper()} - WCS {setup.wcs} AT PART LOWER-LEFT, Z0 = PART TOP)",
+         f"(SETUP {setup.id}: {_c(setup.name)})",
+         f"(WCS {wcs}: ORIGIN = {_c(dat.origin_text)}{'' if dat.base == setup.id else ' - CLAMPING OF ' + dat.base})",
+         f"(PART TOP AT {'Z' if dat.direct else 'TILTED-PLANE Z'}{_f(dat.z_part_top)})",
+         *([f"(STOCK: {_c(stock.label)})"] if stock is not None else []),
+         *([f"({wcs} REGISTER, PLANNED: " + " ".join(f"{a}{_f(v)}" for a, v in zip("XYZ", dat.register))
+            + " - SET BY PROBING)"] if dat.register is not None else []),
          f"(MATERIAL: {str(plan.material.get('designation') or '-').upper()[:50]} {plan.material.get('subgroup') or ''})",
          "G21 G17 G40 G49 G80 G90"]
     tilted = setup.tilt_deg > 0.5
     if abs(setup.approach[2] - 1) > 1e-6 and not tilted:
         L.append(f"(FIXTURE: {setup.name.upper()} FACING THE SPINDLE - TOOL AXIS "
                  f"{tuple(round(v, 3) for v in setup.approach)} IN PART COORDINATES)")
-    if tilted and m.axes >= 5:
-        a, b, c = euler_zxz(frame.R)
-        L += ["(TILTED WORK PLANE - CHECK KINEMATICS)", f"G68.2 X0. Y0. Z0. I{_f(a)} J{_f(b)} K{_f(c)}", "G53.1"]
-    elif tilted:
+    plane = []
+    if not dat.direct:
+        o, M = dat.plane()
+        a, b, c = euler_zxz(M)
+        plane = [f"G68.2 X{_f(o[0])} Y{_f(o[1])} Z{_f(o[2])} I{_f(a)} J{_f(b)} K{_f(c)}", "G53.1"]
+        L.append("(TILTED WORK PLANE - CHECK KINEMATICS)")
+    elif tilted and m.axes < 5:
         L.append(f"(3-AXIS MACHINE: FIXTURE THE PART SO THE TOOL AXIS IS {tuple(round(v, 3) for v in setup.approach)})")
     skipped = []
     for op in setup.operations:
@@ -64,20 +88,21 @@ def program(plan, setup, paths, bbox, number=1000) -> str:
         cool = m.coolant.get(p.coolant, "M8")
         L += ["", f"({op.id} {op.strategy.upper()[:60]})",
               f"(T{t.t} {t.article or '-'} D{_f(t.dia)} {t.type.upper()[:40]})",
-              f"T{t.t} M6", f"G0 G90 {setup.wcs}"]
-        first = None
-        if path.cycle and path.cycle["points"]:
-            first = path.cycle["points"][0][:2]
-        elif path.moves:
-            first = path.moves[0]["p"][0][:2]
-        if first:
-            L.append(f"X{_f(first[0])} Y{_f(first[1])}")
-        L += [f"G43 H{t.t} Z{_f(p.clearance)}", f"S{p.n} M3", cool]
+              f"T{t.t} M6", f"G0 G90 {wcs}"]
+        L += plane
+        clear = path.clear if path.clear is not None else p.clearance
+        z_clear = P([0.0, 0.0, clear])[2]
+        first = path.cycle["points"][0][:2] if path.cycle and path.cycle["points"] else path.moves[0]["p"][0][:2]
+        first = P([*first, clear])
+        L.append(f"X{_f(first[0])} Y{_f(first[1])}")
+        L += [f"G43 H{t.t} Z{_f(z_clear)}", f"S{p.n} M3", cool]
         if path.cycle:
             g = path.cycle["g"]
             fr = p.vf or (round(p.f_rev * p.n) if p.f_rev and p.n else None)
+            Rs = path.cycle.get("R")
             for i, (x, y, zt, zb) in enumerate(path.cycle["points"]):
-                r = zt + (path.cycle.get("r") or 2.0)
+                r = P([x, y, Rs[i] if Rs else zt + (path.cycle.get("r") or 2.0)])[2]
+                x, y, zb = P([x, y, zb])
                 if i == 0:
                     q = f" Q{_f(path.cycle['q'])}" if g == 83 and path.cycle.get("q") else ""
                     L.append(f"G98 G{g} X{_f(x)} Y{_f(y)} Z{_f(zb)} R{_f(r)}{q} F{fr}")
@@ -91,7 +116,7 @@ def program(plan, setup, paths, bbox, number=1000) -> str:
                 code = "G0" if mv["k"] == "rapid" else "G1"
                 f_here = None if mv["k"] == "rapid" else (plunge if mv["k"] == "plunge" else feed)
                 cur_f = None
-                for q in mv["p"]:
+                for q in P(np.asarray(mv["p"], float)):
                     if last is not None and np.allclose(q, last, atol=5e-4):
                         continue
                     words = [code]
@@ -105,9 +130,9 @@ def program(plan, setup, paths, bbox, number=1000) -> str:
                         cur_f = f_here
                     L.append(" ".join(words))
                     last = q
-        L += [f"G0 Z{_f(p.clearance)}", m.coolant.get("off", "M9"), "M5"]
-    if tilted and m.axes >= 5:
-        L.append("G69")
+        L += [f"G0 Z{_f(z_clear)}", m.coolant.get("off", "M9"), "M5"]
+        if plane:
+            L.append("G69")
     L += [""] + skipped + ["", "G91 G28 Z0.", "G90", "M30", "%"]
     return "\n".join(L) + "\n"
 
@@ -133,8 +158,10 @@ class Report:
 WORD = re.compile(r"([A-Z])\s*(-?\d+(?:\.\d*)?|-?\.\d+)")
 
 
-def verify(gcode: str, machine, part_size=None, max_tool=None) -> dict:
-    """Check a program against machine limits and safe-programming rules (no Claude needed)."""
+def verify(gcode: str, machine, part_size=None, max_tool=None, z_top=0.0) -> dict:
+    """Check a program against machine limits and safe-programming rules (no Claude needed).
+
+    z_top: Z of the part top in program coordinates (0 unless the WCS origin sits elsewhere)."""
     rep = Report()
     allowed_cool = set(machine.coolant.values())
     pos = {"X": None, "Y": None, "Z": None}
@@ -206,7 +233,10 @@ def verify(gcode: str, machine, part_size=None, max_tool=None) -> dict:
                 rep.add("warn", n, "Incremental mode G91 used outside a G28 return.")
             if gc in (2, 3):
                 rep.add("info", n, "Arc move: verify radius on the control.")
-        if 28 in g or 53 in g and 1 not in g:
+        if 68.2 in g or 69 in g:                             # new coordinate frame: the old position means nothing in it
+            pos = {"X": None, "Y": None, "Z": None}
+            continue
+        if 53.1 in g or 28 in g or (53 in g and 1 not in g):
             continue
         moved = {k: vals[k] for k in "XYZ" if k in vals}
         if not moved:
@@ -222,7 +252,7 @@ def verify(gcode: str, machine, part_size=None, max_tool=None) -> dict:
                 rep.add("error", n, "Feed move without a feed rate.")
             if not cool:
                 rep.add("warn", n, "Cutting without coolant / air on.")
-        if mode == "G0" and not in_cycle and new["Z"] is not None and new["Z"] < -1e-6:
+        if mode == "G0" and not in_cycle and new["Z"] is not None and new["Z"] < z_top - 1e-3:
             rep.add("error", n, f"Rapid move below the part top (Z{new['Z']:.3f}).")
         if mode == "G0" and not h_ok and tool is not None and "Z" in moved:
             rep.add("error", n, "Z move before G43 after a tool change.")

@@ -111,7 +111,13 @@ def _classify_chain(g, rc: RayCaster, callouts: Callouts):
     t0, t1 = min(s[0] for s in segs), max(s[1] for s in segs)
     dia_main = min(2 * s[2].radius for s in segs)
 
+    # a cone running to a point at the end of the bore is a drill point: that end is closed, however long the tip is
+    tips = [tt for c in cones if c.rmin is not None and c.rmin < 0.05 * dia_main and c.semi_angle_deg > 40
+            for tt in _seg_t(c, axis, origin)]
+
     def open_end(t, direction):
+        if any(abs(tt - t) < 0.05 for tt in tips):
+            return False
         p = origin + axis * t - direction * 0.2  # just inside the hole
         h = rc.hit(p, direction)
         return h is None or h[0] > 0.6

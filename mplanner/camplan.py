@@ -18,7 +18,7 @@ from . import catalog
 
 OpKind = Literal["spot_face", "spot", "drill", "peck_drill", "ream", "thread_mill", "helical_bore", "face", "pocket_rough",
                  "pocket_trochoidal", "slot", "slot_trochoidal", "pocket_finish", "contour_finish", "corner_rest",
-                 "chamfer", "ball_finish", "engrave", "special", "external"]
+                 "chamfer", "ball_finish", "engrave", "special", "external", "stock_face", "stock_contour"]
 DRILLING = {"spot", "drill", "peck_drill", "ream"}
 REGIME_FAC = {"rough": (0.9, 1.1), "semi": (1.0, 1.0), "finish": (1.1, 0.7)}  # (Vc, fz) per Application Guide model
 SAFE_Z, RETRACT = 5.0, 2.0
@@ -77,6 +77,7 @@ class Params(BaseModel):
     entry: str = ""
     peck: float | None = None
     depth: float | None = None
+    target_dia: float | None = None       # finished Ø of the hole step this operation makes
     retract: float = RETRACT
     clearance: float = SAFE_Z
     coolant: Literal["flood", "mist", "air", "through", "off"] = "flood"
@@ -148,7 +149,8 @@ ACTION_KIND = [("spot face", "spot_face"), ("interpolate", "helical_bore"), ("ho
                ("wire edm", "external")]
 REGIME = {"pocket_rough": "rough", "slot": "rough", "pocket_trochoidal": "rough", "slot_trochoidal": "rough",
           "helical_bore": "semi", "pocket_finish": "finish", "contour_finish": "finish", "corner_rest": "finish",
-          "ball_finish": "finish", "chamfer": "finish", "face": "finish", "spot_face": "semi"}
+          "ball_finish": "finish", "chamfer": "finish", "face": "finish", "spot_face": "semi",
+          "stock_face": "rough", "stock_contour": "rough"}
 STRATEGY = {
     "spot": "Spot drill 90°: centre and chamfer the hole edge", "drill": "Drill G81 (single feed to depth)",
     "peck_drill": "Peck drill G83 (full retract, chip clearing)", "ream": "Ream G85 (feed in, feed out)",
@@ -163,6 +165,8 @@ STRATEGY = {
     "face": "Face milling: one level, tool axis normal to the face (3+2)",
     "spot_face": "Spot face / counterbore: plunge a centre-cutting end mill along the hole axis (G82 dwell), "
                  "then exit through the open side if the spot face breaks out",
+    "stock_face": "Face the raw stock down to the part top: parallel passes, entry and exit outside the stock",
+    "stock_contour": "Rough the outline from the raw stock: climb contours from outside in, axial levels",
 }
 
 
@@ -254,7 +258,7 @@ def build_plan(result: dict, machine_id: str = "vmc_bt40_3ax", prefer_dynamic: b
     n_op = 0
     for k, st in enumerate(result["setups"]):
         sp = SetupPlan(id=st["id"], name=st["name"], approach=st["approach"], tilt_deg=st["tilt_deg"], wcs=f"G{54 + k}"
-                       if k < 6 else "G54.1 P1")
+                       if k < 6 else f"G54.1 P{k - 5}")
         if st["tilt_deg"] > 0.5 and machine.axes < 5:
             warn.append(f"{st['id']}: tilted {st['tilt_deg']}° – needs a 5-axis machine or an angled fixture.")
         done_dyn = set()
@@ -295,8 +299,8 @@ def build_plan(result: dict, machine_id: str = "vmc_bt40_3ax", prefer_dynamic: b
 
 
 MILLING_PHYS = {"pocket_rough", "slot", "pocket_trochoidal", "slot_trochoidal", "pocket_finish", "contour_finish",
-                "corner_rest", "face", "chamfer"}
-AE_ADJUSTABLE = {"pocket_rough", "pocket_trochoidal", "face"}
+                "corner_rest", "face", "chamfer", "stock_face", "stock_contour"}
+AE_ADJUSTABLE = {"pocket_rough", "pocket_trochoidal", "face", "stock_face", "stock_contour"}
 
 
 def apply_physics(op: Operation, machine: MachineProfile, material: dict, warn: list) -> None:
@@ -342,6 +346,18 @@ def apply_physics(op: Operation, machine: MachineProfile, material: dict, warn: 
         warn.append(f"{op.id}: {w}")
 
 
+def _target_dia(action: str, kind: str, tool_dia: float, dims: dict, steps: list) -> float | None:
+    """Finished Ø an operation on a stepped hole makes: named in the action, else the step nearest to the tool."""
+    import re
+    m = re.search(r"Ø\s*(\d+(?:\.\d+)?)", action or "")
+    dias = [s["dia"] for s in steps] or [v for v in (dims.get("diameter"), dims.get("counterbore_diameter")) if v]
+    if m and any(abs(float(m.group(1)) - v) < 0.06 for v in dias):
+        return min(dias, key=lambda v: abs(v - float(m.group(1))))
+    if kind in ("spot_face", "helical_bore"):
+        return dims.get("counterbore_diameter") or dims.get("diameter")
+    return min(dias, key=lambda v: abs(v - tool_dia)) if dias and tool_dia else None
+
+
 def _std_op(op_id, setup_id, kind, regime, fid, f, tl, step, machine, warn, tnum) -> Operation:
     dims = (f or {}).get("dims", {})
     ref = _tool_ref(tnum.get(tl["id"], 0), tl)
@@ -349,13 +365,26 @@ def _std_op(op_id, setup_id, kind, regime, fid, f, tl, step, machine, warn, tnum
     notes = [step.get("note")] if step.get("note") else []
     d = ref.dia or 0
     depth = dims.get("depth") or dims.get("length")
-    if kind in DRILLING:
+    steps = sorted(dims.get("steps") or [], key=lambda s: s["dia"])
+    if (f or {}).get("kind") == "hole" and kind in DRILLING | {"spot_face", "helical_bore"} and kind != "spot":
+        p.target_dia = _target_dia(step.get("action", ""), kind, d, dims, steps)
+    big = next((s for s in steps[1:] if p.target_dia and abs(s["dia"] - p.target_dia) < 0.06), None)
+    if kind in DRILLING and kind != "spot" and big:
+        p.depth = round(float(big["depth"]), 3)       # a larger step: only down to its own shoulder
+        notes.append(f"Step Ø{big['dia']:g}: stops at {big['depth']:g} mm, over the smaller bore.")
+        if kind == "peck_drill":
+            p.peck = round(max(0.5, 1.0 * d), 2)
+        p.coolant = "through" if (tl.get("article") or {}).get("coolant") else "flood"
+    elif kind in DRILLING:
         p.depth = round(float(depth or 0), 3)
         if kind == "spot":
             p.depth = round(((dims.get("diameter") or d) + 0.2) / 2, 3)
         elif dims.get("through"):
             p.depth = round(p.depth + 0.3 * d + 0.5, 3)   # breakthrough: drill point + 0.5 mm
             notes.append("Through hole: depth includes the drill point and 0.5 mm breakthrough.")
+        elif kind in ("drill", "peck_drill") and dims.get("drill_point_deg"):
+            p.depth = round(p.depth + 0.18 * d, 3)        # 140° point: full Ø to the depth, tip inside the 118° cone
+            notes.append("Blind hole: depth includes the 140° drill point (0.18 × D).")
         if kind == "peck_drill":
             p.peck = round(max(0.5, 1.0 * d), 2)
         p.coolant = "through" if (tl.get("article") or {}).get("coolant") else "flood"

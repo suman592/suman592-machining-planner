@@ -1,5 +1,7 @@
 """M5: Claude strategy layer – tools, validation of changes, fallback, review (API mocked)."""
+import copy
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,7 +46,7 @@ class FakeClient:
         self.messages = self
 
     def create(self, **kw):
-        self.calls.append(kw)
+        self.calls.append(copy.deepcopy(kw))
         step = self.script.pop(0)
         return Resp(step(kw) if callable(step) else step)
 
@@ -104,7 +106,7 @@ def test_tool_loop_and_validated_changes(part_deep_pocket):
     # tool results went back to the model
     sent = fc.calls[1]["messages"][-1]["content"]
     assert all(b["type"] == "tool_result" for b in sent)
-    assert fc.calls[0]["tools"] and fc.calls[0]["system"].startswith("You are a senior CNC")
+    assert fc.calls[0]["tools"] and fc.calls[0]["system"][0]["text"].startswith("You are a senior CNC")
 
 
 def test_missing_submit_falls_back(part_deep_pocket):
@@ -141,7 +143,42 @@ def test_review_sees_simulation_engagement_and_access(part_deep_pocket):
     acc = [{"op": "OP10-02", "setup": "OP10", "kind": "drill", "dia": 3.2, "reason": "blind hole under an overhang",
             "options": []}]
     ai.review(plan, {"OP10": {"ok": True, "items": [], "stats": {}}}, cl=fc, sim=sim, load=load, access=acc)
-    sent = json.loads(fc.calls[0]["messages"][0]["content"])
+    sent = json.loads(fc.calls[0]["messages"][0]["content"][-1]["text"])
     assert sent["simulation"]["OP10"]["gouges"]["count"] == 3
     assert sent["engagement"]["OP10-01"]["air_pct"] == 40.0
     assert sent["access_review"][0]["reason"].startswith("blind")
+
+
+def _marks(call):
+    return [(i, j) for i, m in enumerate(call["messages"]) for j, b in enumerate(m["content"]) if "cache_control" in b]
+
+
+def test_prompt_cache_prefix_is_fixed_and_the_breakpoint_moves(part_deep_pocket):
+    an, plan = setup_plan(part_deep_pocket)
+    fc = FakeClient([[Use("u1", "get_part", {}), Use("u2", "get_plan", {})], [Use("u3", "calc", {"expression": "1+1"})],
+                     [Use("u4", "submit_plan", {"summary": "ok", "changes": []})]])
+    ai.refine(an, plan, cl=fc)
+    a, b, c = fc.calls
+    assert a["system"] == b["system"] == c["system"] and a["tools"] == b["tools"] == c["tools"]
+    assert a["system"][-1]["cache_control"] == {"type": "ephemeral"}
+    for call in fc.calls:                                       # one moving mark, on the last block of the last message
+        n = len(call["messages"]) - 1
+        assert _marks(call) == [(n, len(call["messages"][n]["content"]) - 1)]
+    strip = lambda ms: [[{k: v for k, v in b.items() if k != "cache_control"} for b in m["content"]] for m in ms]  # noqa: E731
+    assert strip(b["messages"])[:len(a["messages"])] == strip(a["messages"])       # earlier turns are never rewritten
+    fr = FakeClient([[Use("r1", "submit_review", {"approve": True, "findings": []})]])
+    ai.review(plan, {}, cl=fr)
+    assert fr.calls[0]["system"] == a["system"] and fr.calls[0]["tools"] == a["tools"]      # review reuses the prefix
+
+
+def test_cache_usage_is_reported(part_deep_pocket):
+    an, plan = setup_plan(part_deep_pocket)
+
+    class Client(FakeClient):
+        def create(self, **kw):
+            r = super().create(**kw)
+            r.usage = SimpleNamespace(input_tokens=100, output_tokens=10, cache_read_input_tokens=900,
+                                      cache_creation_input_tokens=0)
+            return r
+    out = ai.refine(an, plan, cl=Client([[Use("u4", "submit_plan", {"summary": "ok", "changes": []})]]))
+    assert out["usage"]["cache_read"] == 900 and any("90 % read from the prompt cache" in n for n in plan.notes)

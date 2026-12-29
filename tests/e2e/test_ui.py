@@ -240,3 +240,76 @@ def test_toolpass_simulation_from_the_feature_card(server, part_toolpass, monkey
         assert not sim_err, sim_err
         assert not errors, errors
         browser.close()
+
+
+def test_job_setup_panel_stock_wcs_mcs(server, part_deep_pocket):
+    """Stock allowance with a dovetail, axes and origin picked in 3D, register entered, then CAM on that setup."""
+    with pw.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"chromium unavailable: {e}")
+        page = browser.new_page(viewport={"width": 1360, "height": 1000})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(server)
+        page.wait_for_function("document.querySelectorAll('#fMat option').length > 5")
+        page.set_input_files("#fModel", str(part_deep_pocket))
+        page.select_option("#fMat", "P.1.2")
+        page.click("#form button[type=submit]")
+        page.wait_for_selector("#app.on", timeout=60000)
+        page.click(".tabs button[data-tab=cam]")
+        page.wait_for_selector("[data-js='stock.mode']")
+        assert "Relative size box" in page.inner_text("#jobSetup")
+
+        def fill(path, v):
+            with page.expect_response(lambda r: "/setup" in r.url and r.request.method == "PUT") as w:
+                page.fill(f"[data-js='{path}']", str(v))
+                page.locator(f"[data-js='{path}']").blur()
+            page.wait_for_timeout(120)
+            return w.value.status
+
+        def choose(path, v):
+            with page.expect_response(lambda r: "/setup" in r.url and r.request.method == "PUT"):
+                page.select_option(f"[data-js='{path}']", v)
+            page.wait_for_timeout(120)
+        choose("stock.offset_mode", "simple")
+        assert [fill("stock.sides", 5), fill("stock.top", 3), fill("stock.bottom", 6)] == [200] * 3
+        with page.expect_response(lambda r: "/setup" in r.url and r.request.method == "PUT"):
+            page.check("[data-js='stock.dovetail.on']")
+        page.wait_for_selector("[data-js='stock.dovetail.width']")
+        assert "dovetail" in page.inner_text("#jobSetup")
+        page.screenshot(path="/tmp/setup_stock.png")
+        assert fill("stock.dovetail.width", 3) == 400                       # impossible neck: explained, not saved
+        page.wait_for_selector("#jsErr")
+        assert "neck" in page.inner_text("#jsErr")
+        assert fill("stock.dovetail.width", 24) == 200
+        page.click("[data-jspart=wcs]")
+        choose("w.orientation", "zx")
+        page.click("[data-pick=z]")
+        cv = page.locator("canvas").first.bounding_box()
+        page.mouse.click(cv["x"] + cv["width"] / 2, cv["y"] + cv["height"] / 2)
+        page.wait_for_function("document.querySelector('[data-axis=z]') && document.querySelector('[data-axis=z]').value === 'face'")
+        page.wait_for_timeout(500)
+        page.screenshot(path="/tmp/setup_wcs.png")
+        choose("w.orientation", "auto")
+        with page.expect_response(lambda r: "/setup" in r.url and r.request.method == "PUT"):
+            page.click("[data-bp='0,0,1']")
+        page.wait_for_timeout(200)
+        assert "stock box centre, top" in page.inner_text("#jobSetup")
+        choose("w.code", "G56")
+        page.click("[data-jspart=mcs]")
+        assert "G56" in page.inner_text("#jobSetup")
+        page.screenshot(path="/tmp/setup_mcs.png")
+        page.click("#camGo")
+        page.wait_for_selector(".camsum", timeout=90000)
+        assert "dovetail" in page.inner_text(".camsum")
+        page.click("[data-prog]")
+        page.wait_for_selector("pre.nc")
+        assert "WCS G56: ORIGIN = STOCK BOX CENTRE, TOP" in page.inner_text("pre.nc")
+        page.click("[data-stock]")
+        page.wait_for_function("document.querySelector('#card').innerText.includes('simulated stock')")
+        page.wait_for_timeout(400)
+        page.screenshot(path="/tmp/setup_sim.png")
+        assert not errors, errors
+        browser.close()

@@ -58,6 +58,33 @@ def _dims(f):
     return "; ".join(parts)
 
 
+def _stock_sheet(wb, cam):
+    """Raw stock and the work / machine coordinate systems of the CAM run."""
+    ws = wb.create_sheet("Stock and Datum")
+    st, tb = cam["stock"], cam.get("table") or {}
+    _title(ws, "Raw stock and coordinate systems",
+           "Work offsets are planned values (stock centred on the table unless entered): set the real ones by probing.")
+    rows = [("Stock", st["label"]), ("Stock volume (cm³)", st["volume_cm3"]), ("Part volume (cm³)", st["part_cm3"]),
+            ("Material use (%)", st["utilisation_pct"]),
+            ("Later setups start from", "what the earlier setups left" if st.get("carry_over") else "the raw stock"),
+            ("Fixture height assumed (mm)", tb.get("fixture_height"))] + [("Check", w) for w in st["warnings"]]
+    _table(ws, 4, ["Item", "Value"], rows, [30, 44])
+    r0 = 7 + len(rows)
+    ws.cell(r0, 1, "Datum per setup").font = Font(name=ARIAL, bold=True, size=11, color=RED)
+    ax = lambda v: ", ".join(f"{x + 0.0:.3f}" for x in v)  # noqa: E731
+    drows = []
+    for s in cam["setups"]:
+        d = s["datum"]
+        reg = d.get("register") or [None] * 3
+        drows.append((f"{s['id']} {s['name']}", d["origin_text"], d["code"], d["base"],
+                      "straight in the WCS" if d["direct"] else f"G68.2 tilted plane, {d['tool_angle']:.1f}°",
+                      ax(d["x"]), ax(d["y"]), ax(d["z"]), ax(d["origin"]), *reg, "; ".join(c["msg"] for c in d["checks"])))
+    _table(ws, r0 + 1, ["Setup", "WCS origin", "Work offset", "Clamping of", "Programmed", "WCS X (model)", "WCS Y (model)",
+                        "WCS Z (model)", "Origin (model X, Y, Z)", "Register X", "Register Y", "Register Z", "Checks"], drows,
+           [30, 44, 12, 12, 30, 20, 20, 20, 26, 11, 11, 11, 50])
+    ws.freeze_panes = "B5"
+
+
 def _sim_sheet(wb, cam):
     """Stock simulation, cycle time, engagement and access review of the CAM run."""
     ws = wb.create_sheet("Simulation")
@@ -328,12 +355,22 @@ def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | Non
         dv.add(f"U5:U{4 + len(trows)}")
 
     sp = wb.create_sheet("Setup Positions")
+    datum = {s["id"]: s["datum"]["to_program"] for s in (cam or {}).get("setups") or [] if s.get("datum")}
     _title(sp, "Feature positions per setup",
-           "X / Y / Z in each setup's work coordinate system: Z = tool axis, origin at the stock's lower-left corner "
-           "on top. Oblique features read as positions on their own plane.")
+           ("X / Y / Z in the coordinates of the NC program: the WCS on sheet 'Stock and Datum', tilted setups in their "
+            "G68.2 plane." if datum else
+            "X / Y / Z in each setup's work coordinate system: Z = tool axis, origin at the part's lower-left corner on top.")
+           + " Oblique features read as positions on their own plane.")
     feats = {f["id"]: f for f in result["features"]}
     mode_txt = {"face": "Face mill (tool normal)", "wall": "Side mill (wall)", "chamfer": "Chamfer mill / ball"}
     prow = []
+
+    def prog(sid, pt):
+        t = datum.get(sid)
+        if not t:
+            return pt["x"], pt["y"], pt["z"]
+        q, m = (pt["x"], pt["y"], pt["z"]), t["m"]
+        return tuple(round(sum(q[i] * m[3 * i + j] for i in range(3)) + t["t"][j], 3) for j in range(3))
     for st in result["setups"]:
         axis = ", ".join(f"{v:.3f}" for v in st["approach"])
         for pos in st.get("positions", []):
@@ -345,7 +382,7 @@ def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | Non
                       ("; open spot face, mill first" if d.get("spot_face_open") else "")
             for k, pt in enumerate(pos["points"][:40]):
                 prow.append((st["id"], st["name"], axis, st["tilt_deg"], pos["feature_id"], f.get("label"),
-                             k + 1, pt["x"], pt["y"], pt["z"], pt.get("depth"), how or None))
+                             k + 1, *prog(st["id"], pt), pt.get("depth"), how or None))
     _table(sp, 4, ["Setup", "Setup name", "Tool axis (model X, Y, Z)", "Tilt (°)", "Feature", "Description", "Point",
                    "X (mm)", "Y (mm)", "Z (mm)", "Depth ↓ (mm)", "How"], prow,
            [8, 30, 22, 8, 8, 44, 6, 10, 10, 10, 11, 40])
@@ -448,6 +485,8 @@ def build_workbook(result: dict, licensed_to: str | None = None, cam: dict | Non
                  s["report"]["stats"]["time_min"], s["report"]["stats"]["tool_changes"]) for s in cam["setups"]],
                [7, 10, 16, 34, 16, 6, 13, 9])
         cs.freeze_panes = "C5"
+        if cam.get("stock"):
+            _stock_sheet(wb, cam)
         _load_sheet(wb, cam)
         _sim_sheet(wb, cam)
 

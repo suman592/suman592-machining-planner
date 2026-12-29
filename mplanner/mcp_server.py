@@ -95,14 +95,24 @@ def build_mcp(store: JobStore):
         return _job(job_id).analysis.result.get("dynamic", [])
 
     @mcp.tool()
-    def generate_cam(job_id: str, machine: str = "vmc_bt40_3ax", dynamic: bool = True, ai: bool = False) -> dict:
-        """Build the machining plan, toolpaths, NC programs and verifier reports for an analysed part (runs to completion)."""
+    def generate_cam(job_id: str, machine: str = "vmc_bt40_3ax", dynamic: bool = True, ai: bool = False,
+                     setup: dict | None = None) -> dict:
+        """Build the machining plan, toolpaths, NC programs and verifier reports for an analysed part (runs to completion).
+
+        setup (optional): raw stock and coordinate systems, e.g. {"stock": {"mode": "relative_box", "offset_mode":
+        "simple", "sides": 5, "top": 3, "bottom": 5, "dovetail": {"on": true, "width": 20, "height": 4, "angle": 60}},
+        "wcs": {"OP10": {"origin": "stock_box", "box_point": [0, 0, 1], "code": "G54"}}}. stock.mode: relative_box,
+        fixed_box, relative_cylinder, fixed_cylinder, relative_tube, fixed_tube, contour (casting / forging near net).
+        Without it the setup saved in the app is used, else the part's own bounding box."""
         from .camrun import CamRun
+        from .jobsetup import JobSetup
         j = _job(job_id)
-        j.cam = CamRun(machine, dynamic, ai)
+        if setup is not None:
+            j.setup = JobSetup(**setup)
+        j.cam = CamRun(machine, dynamic, ai, setup=j.setup, solid=j.stock_shape)
         j.cam.run(j.analysis)
         s = j.cam.summary()
-        return {k: s.get(k) for k in ("status", "error", "totals", "warnings", "notes", "setups", "access", "ai",
+        return {k: s.get(k) for k in ("status", "error", "totals", "warnings", "notes", "setups", "stock", "access", "ai",
                                       "review")}
 
     @mcp.tool()
@@ -127,7 +137,7 @@ def build_mcp(store: JobStore):
         j = _job(job_id)
         if j.cam is None or j.cam.status != "done":
             raise ValueError("Run generate_cam first.")
-        return script(j.cam.plan, j.cam.paths, j.analysis.result)
+        return script(j.cam.plan, j.cam.paths, j.analysis.result, j.cam.job)
 
     @mcp.tool()
     def get_cam_program(job_id: str, setup_id: str) -> str:

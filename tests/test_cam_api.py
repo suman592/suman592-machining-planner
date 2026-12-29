@@ -118,10 +118,10 @@ def test_sim_errors_count_in_totals(client, part_deep_pocket):
     job = client.app.state.store.get(jid)
     run = job.cam
     o = next(o for s_ in run.plan.setups for o in s_.operations if o.kind == "pocket_rough")
-    mv = min((m for m in run.paths[o.id].moves if m["k"] == "feed"), key=lambda m: min(q[2] for q in m["p"]))
+    mv = min((m for m in run.raw[o.id].moves if m["k"] == "feed"), key=lambda m: min(q[2] for q in m["p"]))
     for p in mv["p"]:
         p[2] -= 2.0                                   # the deepest pass 2 mm below plan → 1.9 mm into the floor
-    run._simulate(job.analysis, only={o.setup_id})
+    run._simulate(job.analysis, start=o.setup_id)
     s = run.summary()
     assert s["totals"]["sim_errors"] >= 1 and s["totals"]["errors"] >= 1
 

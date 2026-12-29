@@ -26,6 +26,9 @@ class Job:
     created: float = field(default_factory=time.time)
     corrections: list = field(default_factory=list)
     cam: object = None  # camrun.CamRun (memory only)
+    setup: object = None                           # jobsetup.JobSetup: stock and datums
+    stock_shape: object = None                     # uploaded casting / forging (memory only)
+    stock_name: str | None = None
     toolpass: dict = field(default_factory=dict)   # op id -> toolpass.run.ToolpassRun (memory only)
     parent: str | None = None                      # assembly part: the assembly's job id
     children: dict = field(default_factory=dict)   # assembly: cid -> Job of that part

@@ -73,7 +73,7 @@ function index(result) {
   if (dt) dt.textContent = `Dynamic (${(R.dynamic || []).length})`;
 }
 function show(result, buf) {
-  index(result); CAM = null; CAMP = null; CAMLOAD = null; if (stockMesh) hideStock(); drawPaths([]);
+  index(result); JS = null; jsJob = null; jsPick = null; jsSid = null; jsPart = 'stock'; jsGroup.clear(); CAM = null; CAMP = null; CAMLOAD = null; if (stockMesh) hideStock(); drawPaths([]);
   sel = null; pinned = null; $('#card').hidden = true;
   $('#upload').hidden = true; $('#app').classList.add('on');
   const isAsm = !!R.assembly, ofAsm = !!R.assembly_of;
@@ -308,8 +308,10 @@ function planeRows(f, st) {
   if (d.spot_face_open) h += `<dt>Spot face</dt><dd>open to the side – milled first, cutter exits through the open side</dd>`;
   const pos = st && st.positions ? st.positions.find(p => p.feature_id === f.id) : null;
   if (pos && pos.points.length) {
-    const pts = pos.points.slice(0, 6).map(p => `X ${p.x.toFixed(3)} · Y ${p.y.toFixed(3)} · Z ${p.z.toFixed(3)}${p.depth != null ? ` · ↓${(+p.depth).toFixed(2)}` : ''}`);
-    h += `<dt>Position (${esc(st.id)} WCS)</dt><dd style="font-variant-numeric:tabular-nums">${pts.map(esc).join('<br>')}${pos.points.length > 6 ? `<br>+${pos.points.length - 6} more` : ''}</dd>`;
+    const cs = CAM && CAM.setups && CAM.setups.find(s => s.id === st.id), T = cs && cs.datum && cs.datum.to_program;
+    const conv = p => { if (!T) return p; const q = [p.x, p.y, p.z], c = j => q[0] * T.m[j] + q[1] * T.m[3 + j] + q[2] * T.m[6 + j] + T.t[j]; return {x: c(0), y: c(1), z: c(2), depth: p.depth}; };
+    const pts = pos.points.slice(0, 6).map(conv).map(p => `X ${p.x.toFixed(3)} · Y ${p.y.toFixed(3)} · Z ${p.z.toFixed(3)}${p.depth != null ? ` · ↓${(+p.depth).toFixed(2)}` : ''}`);
+    h += `<dt>Position (${cs && cs.datum ? esc(cs.datum.code + (cs.datum.direct ? '' : ' G68.2 plane')) : esc(st.id) + ' WCS'})</dt><dd style="font-variant-numeric:tabular-nums">${pts.map(esc).join('<br>')}${pos.points.length > 6 ? `<br>+${pos.points.length - 6} more` : ''}</dd>`;
   }
   return h;
 }
@@ -521,13 +523,14 @@ function clearSel() { stopSim(); if (!camShowAll) drawPaths([]); sel = null; pin
 /* hover */
 const ray = new THREE.Raycaster(), mp = new THREE.Vector2(); let down = null, hovFace = -1;
 function faceOfTri(t) { const s = MESH.starts; let lo = 0, hi = s.length - 2; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (s[m] <= t) lo = m; else hi = m - 1; } return lo; }
+let lastHit = null;
 function pick(ev) {
   const r = cv.getBoundingClientRect(); mp.set((ev.clientX - r.left) / r.width * 2 - 1, -(ev.clientY - r.top) / r.height * 2 + 1);
   ray.setFromCamera(mp, cam);
   const targets = base.material.transparent ? [hl] : [base];
   const hits = ray.intersectObjects(targets, false).filter(h => active.every(p => p.distanceToPoint(h.point) >= -1e-6));
   if (!hits.length) return -1;
-  const h = hits[0];
+  const h = hits[0]; lastHit = h.point;
   if (h.object === hl) { const tri = h.faceIndex; const arr = hl.geometry.index.array; const v = arr[tri * 3];
     for (let f = 0; f < faceVerts.length; f++) if (v >= faceVerts[f][0] && v <= faceVerts[f][1]) return f; return -1; }
   return faceOfTri(h.faceIndex);
@@ -562,18 +565,207 @@ cv.addEventListener('dblclick', ev => { if (!R || !R.assembly) return; const f =
 cv.addEventListener('pointerup', ev => {
   if (!down) return; const moved = Math.hypot(ev.clientX - down[0], ev.clientY - down[1]); down = null; if (moved > 5) return;
   const f = pick(ev); if (f < 0) return;
+  if (jsPick && tab === 'cam') { jsPicked(f, lastHit.clone()); return; }
   const info = setHover(f); pinned = info;
   if (info.c) { pinned = null; if (tab !== 'asm') setTab('asm'); select('a:' + info.c, false); return; }
   if (info.k) { tab = 'feat'; document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === 'feat')); select('f:' + info.k, false); }
 });
 
 function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; Rn.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
+let JS = null, jsSid = null, jsPick = null, jsErr = '', jsShow = true, jsOpen = null, jsTimer = null, jsBusy = false, jsJob = null, jsPart = 'stock';
+const jsGroup = new THREE.Group(); scene.add(jsGroup);
 const ro = new ResizeObserver(resize); ro.observe(stage);
 (function loop(now) {
   if (fly) { const u = Math.min(1, (now - fly.t) / 650), e = u < .5 ? 2 * u * u : 1 - ((-2 * u + 2) ** 2) / 2; cam.position.lerpVectors(fly.p0, fly.p1, e); ctl.target.lerpVectors(fly.t0, fly.t1, e); if (u >= 1) fly = null; }
-  ctl.update(); placeChip(); simStep(now); explStep(now); Rn.render(scene, cam); requestAnimationFrame(loop);
+  ctl.update(); placeChip(); simStep(now); explStep(now); jsGroup.visible = jsShow && tab === 'cam' && !stockSid && jsJob === JOB; Rn.render(scene, cam); requestAnimationFrame(loop);
 })(performance.now());
 
+
+/* ---------------- job setup: raw stock, WCS and MCS per setup ---------------- */
+const WDEF = {orientation: 'auto', z: null, x: null, y: null, flip_z: false, flip_x: false, origin: 'auto', box_point: [-1, -1, 1], point: null, point_face: null, offset: [0, 0, 0], code: null, base: null, mcs: null};
+const jsW = () => (JS.config.wcs[jsSid] = JS.config.wcs[jsSid] || JSON.parse(JSON.stringify(WDEF)));
+const jsGet = path => path.split('.').reduce((o, k) => o == null ? o : o[k], jsRootOf(path));
+function jsRootOf(path) { return path.startsWith('w.') ? {w: JS.config.wcs[jsSid] || WDEF} : JS.config; }
+function jsSet(path, v) {
+  const ks = path.split('.'), last = ks.pop();
+  let o = path.startsWith('w.') ? (ks.shift(), jsW()) : JS.config;
+  ks.forEach(k => { o = o[k]; }); o[last] = v;
+}
+async function jsLoad(machine) {
+  if (OFF || !JOB || jsBusy) return;
+  jsBusy = true; const job = JOB;
+  try {
+    const r = await fetch(`/api/jobs/${job}/setup?machine=${encodeURIComponent(machine)}`), j = await r.json();
+    if (job !== JOB) return;
+    jsJob = job;
+    if (r.ok) { JS = j; jsErr = ''; } else jsErr = j.detail || 'The job setup could not be loaded.';
+  } finally { jsBusy = false; }
+  if (JS && !JS.setups.some(s => s.id === jsSid)) jsSid = JS.setups[0] ? JS.setups[0].id : null;
+  jsDraw(); if (tab === 'cam') renderList();
+}
+function jsChanged(now) { clearTimeout(jsTimer); jsTimer = setTimeout(jsPut, now ? 0 : 250); }
+async function jsPut() {
+  const job = JOB, sent = JSON.stringify(JS.config);
+  const r = await fetch(`/api/jobs/${job}/setup?machine=${encodeURIComponent(tpMachine())}`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: sent});
+  const j = await r.json(); if (job !== JOB) return;
+  if (JSON.stringify(JS.config) !== sent) return;                     // edited again meanwhile: a newer save is on its way
+  if (r.ok) { JS = j; jsErr = ''; jsDraw(); }
+  else jsErr = typeof j.detail === 'string' ? j.detail : (j.detail || []).map(d => `${(d.loc || []).slice(1).join(' ')}: ${d.msg}`).join('; ') || 'Not saved.';
+  if (tab === 'cam') renderList();
+}
+const jsNum = (path, lab, ph) => `<label>${lab}<input type="number" step="any" data-js="${path}" value="${jsGet(path) ?? ''}"${ph ? ` placeholder="${ph}"` : ''}></label>`;
+const jsSel = (path, lab, opts) => `<label>${lab}<select data-js="${path}">${opts.map(([v, t]) => `<option value="${esc(v)}"${String(jsGet(path) ?? '') === String(v) ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+const jsChk = (path, lab) => `<label class="chk"><input type="checkbox" data-js="${path}"${jsGet(path) ? ' checked' : ''}> ${lab}</label>`;
+function jsStockForm() {
+  const s = JS.config.stock, m = s.mode, box = m.endsWith('_box'), cyl = m.includes('cylinder') || m.includes('tube'), rel = m.startsWith('relative');
+  let h = jsSel('stock.mode', 'Stock model', Object.entries(JS.modes));
+  if (m === 'relative_box') {
+    h += jsSel('stock.offset_mode', 'Stock offset', [['none', 'No additional stock'], ['simple', 'Add stock to sides and top / bottom'], ['all', 'Add stock to all sides']]);
+    if (s.offset_mode === 'simple') h += `<div class="grid3">${jsNum('stock.sides', 'Sides mm')}${jsNum('stock.top', 'Top mm')}${jsNum('stock.bottom', 'Bottom mm')}</div>`;
+    if (s.offset_mode === 'all') h += `<div class="grid3">${jsNum('stock.xn', 'X−')}${jsNum('stock.yn', 'Y−')}${jsNum('stock.bottom', 'Z−')}${jsNum('stock.xp', 'X+')}${jsNum('stock.yp', 'Y+')}${jsNum('stock.top', 'Z+')}</div>`;
+    h += jsNum('stock.round_up', 'Round size up to the nearest (mm, 0 = off)');
+  }
+  const pos = (k, a) => jsSel('stock.pos_' + k, `Part position in ${a}`, [['min', `Offset from ${a}− side`], ['center', 'Centre'], ['max', `Offset from ${a}+ side`]]);
+  if (m === 'fixed_box') h += `<div class="grid3">${jsNum('stock.width', 'Width X')}${jsNum('stock.depth', 'Depth Y')}${jsNum('stock.height', 'Height Z')}</div>
+    ${pos('x', 'X')}${pos('y', 'Y')}${pos('z', 'Z')}<div class="grid3">${jsNum('stock.off_x', 'Offset X')}${jsNum('stock.off_y', 'Offset Y')}${jsNum('stock.off_z', 'Offset Z')}</div>`;
+  if (cyl) {
+    h += jsSel('stock.axis', 'Axis', [['X', 'X'], ['Y', 'Y'], ['Z', 'Z']]);
+    h += rel ? `<div class="grid3">${jsNum('stock.sides', 'Radial mm')}${jsNum('stock.top', 'End + mm')}${jsNum('stock.bottom', 'End − mm')}</div>${jsNum('stock.round_up', 'Round Ø up to the nearest (mm, 0 = off)')}`
+      : `<div class="grid3">${jsNum('stock.diameter', 'Ø mm')}${m === 'fixed_tube' ? jsNum('stock.inner_diameter', 'Bore Ø') : ''}${jsNum('stock.length', 'Length')}</div>${pos('z', 'length')}${jsNum('stock.off_z', 'Offset along the axis')}`;
+  }
+  if (m === 'contour') h += `<div class="grid3">${jsNum('stock.sides', 'Around contour')}${jsNum('stock.top', 'Top mm')}${jsNum('stock.bottom', 'Bottom mm')}</div>
+    ${jsNum('stock.smooth', 'Bridge notches up to R (mm)')}${jsChk('stock.fill_holes', 'Windows and through openings are solid in the casting')}`;
+  if (m === 'solid') h += `<label>Casting / forging model (STEP or IGES)<input type="file" id="jsFile" accept=".step,.stp,.iges,.igs"></label>${JS.solid ? `<div class="note">Loaded: ${esc(JS.solid)}</div>` : ''}
+    ${jsSel('stock.align', 'Alignment', [['as_modelled', 'As modelled (same origin as the part)'], ['center', 'Centre on the part']])}<div class="grid3">${jsNum('stock.off_x', 'Shift X')}${jsNum('stock.off_y', 'Shift Y')}${jsNum('stock.off_z', 'Shift Z')}</div>`;
+  if (box || m === 'contour') {
+    h += jsChk('stock.dovetail.on', 'Dovetail clamping base under the stock');
+    if (s.dovetail.on) h += `<div class="grid3">${jsNum('stock.dovetail.width', 'Width mm')}${jsNum('stock.dovetail.height', 'Height mm')}${jsNum('stock.dovetail.angle', 'Angle °')}</div>
+      ${jsSel('stock.dovetail.along', 'Runs along', [['X', 'X'], ['Y', 'Y']])}<div class="grid3">${jsNum('stock.dovetail.length', 'Length', 'full')}${jsNum('stock.dovetail.offset', 'Offset', 'auto')}</div>`;
+  }
+  const S = JS.stock;
+  h += `<div class="note"><b>${esc(S.label)}</b><br>${S.volume_cm3} cm³ stock · ${S.part_cm3} cm³ part · ${S.utilisation_pct}% used</div>${S.warnings.map(w => `<div class="note err">⚠ ${esc(w)}</div>`).join('')}`;
+  return h + jsChk('carry_over', 'Later setups start from what the earlier ones left') + (S.plain ? '' : jsChk('stock_ops', 'Add facing and contour roughing for the allowance'));
+}
+const jsPt = v => v.map(x => (+x).toFixed(2)).join(', ');
+function jsAxis(k) {
+  const w = JS.config.wcs[jsSid] || WDEF, p = w[k], on = jsPick && jsPick.k === k;
+  return `<div class="axrow"><span class="ax ax-${k}">${k.toUpperCase()}</span><select data-axis="${k}"><option value="">Pick…</option>${['+X', '-X', '+Y', '-Y', '+Z', '-Z'].map(a => `<option${p && p.type === 'axis' && p.value === a ? ' selected' : ''} value="${a}">model ${a.replace('-', '−')}</option>`).join('')}${p && p.type === 'face' ? `<option selected value="face">face ${esc(p.value)}</option>` : ''}</select><button class="hbtn${on ? ' primary' : ''}" type="button" data-pick="${k}">${on ? 'Click a face…' : 'Face in 3D'}</button></div>`;
+}
+function jsWcsForm() {
+  if (!JS.setups.length) return '<p class="note">This part has no milling setups.</p>';
+  const st = JS.setups.find(s => s.id === jsSid), w = JS.config.wcs[jsSid] || WDEF, i = JS.setups.indexOf(st);
+  let h = `<div class="chips">${JS.setups.map(s => `<button type="button" data-jsid="${esc(s.id)}" class="${s.id === jsSid ? 'on' : ''}">${esc(s.id)}${s.checks.some(c => c.sev === 'error') ? ' ⛔' : s.checks.length ? ' ⚠' : ''}</button>`).join('')}</div>
+    <div class="note"><b>${esc(st.id)} · ${esc(st.name)}</b> · tool axis ${jsPt(st.approach)}</div>`;
+  const earlier = JS.setups.slice(0, i).filter(s => s.base === s.id);
+  if (i) h += jsSel('w.base', 'Clamping', [['', `Automatic (${st.base === st.id ? 'own clamping' : 'clamping of ' + st.base})`], ['own', 'Own clamping and work offset'], ...earlier.map(s => [s.id, `Same clamping as ${s.id}`])]);
+  if (st.base !== st.id) {
+    h += `<div class="note">Stays in the clamping of <b>${esc(st.base)}</b> (${esc(st.code)}). The table tilts ${st.tool_angle.toFixed(1)}° and the program uses a G68.2 plane${st.plane ? ` at X ${st.plane.origin[0].toFixed(3)} Y ${st.plane.origin[1].toFixed(3)} Z ${st.plane.origin[2].toFixed(3)}` : ''}.</div>`;
+  } else {
+    h += jsSel('w.orientation', 'Orientation', [['auto', 'Automatic (Z along the tool)'], ['model', 'Model orientation'], ['zx', 'Select Z axis & X axis'], ['zy', 'Select Z axis & Y axis'], ['xy', 'Select X axis & Y axis']]);
+    if (['zx', 'zy', 'xy'].includes(w.orientation)) h += w.orientation.split('').map(jsAxis).join('');
+    h += `<div class="row2">${jsChk('w.flip_z', 'Flip Z')}${jsChk('w.flip_x', 'Flip X')}</div>`;
+    h += jsSel('w.origin', 'Origin', [['auto', i ? 'Automatic (part box point)' : 'Automatic (stock box point)'], ['stock_box', 'Stock box point'], ['model_box', 'Model box point'], ['model_origin', 'Model origin'], ['point', 'Selected point / bore centre']]);
+    if (['auto', 'stock_box', 'model_box'].includes(w.origin)) {
+      const b = w.box_point, nm = ['bottom', 'centre', 'top'];
+      h += `<div class="bp">${[1, 0, -1].map(z => `<div><div class="note">${nm[z + 1]}</div>${[1, 0, -1].map(y => `<div>${[-1, 0, 1].map(x => `<button type="button" data-bp="${x},${y},${z}" class="${b[0] === x && b[1] === y && b[2] === z ? 'on' : ''}" aria-label="X ${x} Y ${y} Z ${z}"></button>`).join('')}</div>`).join('')}</div>`).join('')}</div>`;
+    }
+    if (w.origin === 'point') h += `<button class="hbtn${jsPick && jsPick.k === 'point' ? ' primary' : ''}" type="button" data-pick="point">${jsPick && jsPick.k === 'point' ? 'Click a corner or a bore…' : 'Pick in 3D'}</button><div class="note">${w.point ? 'Model ' + jsPt(w.point) : 'A corner snaps to the vertex; a bore gives its centre.'}</div>`;
+    h += `<div class="grid3">${['X', 'Y', 'Z'].map((a, k) => jsNum('w.offset.' + k, `Shift ${a}`)).join('')}</div>`;
+    h += jsSel('w.code', 'Work offset', [['', `Automatic (${st.code})`], ...JS.codes.map(c => [c, c])]);
+  }
+  h += `<div class="note">Origin: ${esc(st.origin_text)} · model ${jsPt(st.origin)}</div>`;
+  return h + jsChecks(st);
+}
+const jsChecks = st => st.checks.map(c => `<div class="note ${c.sev === 'error' ? 'err' : ''}">${c.sev === 'error' ? '⛔' : '⚠'} ${esc(c.msg)}</div>`).join('');
+function jsMcsForm() {
+  if (!JS.setups.length) return '<p class="note">This part has no milling setups.</p>';
+  const own = JS.setups.filter(s => s.base === s.id), T = JS.machine.travel;
+  const st = own.find(s => s.id === jsSid) || own.find(s => s.id === (JS.setups.find(x => x.id === jsSid) || {}).base) || own[0];
+  jsSid = st.id; const w = JS.config.wcs[jsSid] || WDEF;
+  return `<div class="note">Machine zero is the home position: axes run from 0 to −${T[0]} / −${T[1]} / −${T[2]} mm. The register is where the WCS origin sits in machine coordinates.</div>
+    <table class="cmp"><tr><th>Setup</th><th>Offset</th><th>X</th><th>Y</th><th>Z</th></tr>${own.map(s => `<tr><td><button type="button" class="lnk" data-jsid="${esc(s.id)}">${esc(s.id)}</button></td><td>${esc(s.code)}</td>${s.register.map(v => `<td>${v.toFixed(3)}</td>`).join('')}</tr>`).join('')}</table>
+    ${`<label class="chk"><input type="checkbox" id="jsMcs"${w.mcs ? ' checked' : ''}> Enter the register of ${esc(jsSid)} (off = stock centred on the table)</label>`}
+    ${w.mcs ? `<div class="grid3">${['X', 'Y', 'Z'].map((a, k) => jsNum('w.mcs.' + k, a)).join('')}</div>` : ''}
+    <div class="grid3">${jsNum('table.fixture_height', 'Fixture height')}${jsNum('table.nose_gap', 'Nose to table')}${jsNum('table.holder_gauge', 'Holder gauge')}</div>
+    <div class="note">Nose to table = gap at the lowest Z. These assumed values only feed the travel check; set the real offsets by probing.</div>${jsChecks(st)}`;
+}
+function jobSetup() {
+  if (OFF || !R || !R.setups.length) return '';
+  const m = tpMachine();
+  if (jsJob !== JOB || (JS && JS.machine && JS.machine.id !== m)) { if (jsJob !== JOB) { JS = null; jsErr = ''; } if (!jsBusy) setTimeout(() => jsLoad(m), 0); }
+  if (jsOpen === null) jsOpen = true;
+  let body = '<p class="note">Loading…</p>';
+  if (JS) body = `<div class="seg" role="tablist">${[['stock', '1 Stock'], ['wcs', '2 WCS'], ['mcs', '3 MCS']].map(([k, t]) => `<button type="button" role="tab" data-jspart="${k}" aria-selected="${jsPart === k}">${t}</button>`).join('')}</div>
+    ${jsErr ? `<div class="err" id="jsErr">${esc(jsErr)}</div>` : ''}${jsPart === 'stock' ? jsStockForm() : jsPart === 'wcs' ? jsWcsForm() : jsMcsForm()}
+    <div class="row2"><label class="chk"><input type="checkbox" id="jsShow"${jsShow ? ' checked' : ''}> Show stock and axes in 3D</label><button type="button" class="hbtn" id="jsReset">Reset setup</button></div>`;
+  else if (jsErr) body = `<div class="err" id="jsErr">${esc(jsErr)}</div><button type="button" class="hbtn" id="jsReset">Reset setup</button>`;
+  const sum = JS ? ` <span class="note">${esc(JS.stock.label.split(':')[0])} · ${new Set(JS.setups.map(s => s.base)).size} clamping(s)</span>` : '';
+  return `<details class="camform jobsetup" id="jobSetup"${jsOpen ? ' open' : ''}><summary><b>Job setup</b>${sum}</summary>${body}</details>`;
+}
+function jsBind() {
+  const d = $('#jobSetup'); if (!d) return;
+  d.ontoggle = () => { jsOpen = d.open; };
+  d.querySelectorAll('[data-jspart]').forEach(b => b.onclick = () => { jsPart = b.dataset.jspart; jsPick = null; renderList(); });
+  d.querySelectorAll('[data-jsid]').forEach(b => b.onclick = () => { jsSid = b.dataset.jsid; jsPick = null; jsDraw(); renderList(); });
+  d.querySelectorAll('[data-js]').forEach(i => i.onchange = () => {
+    const path = i.dataset.js, opt = /\.(code|base|length|offset|width|depth|height|diameter|inner_diameter)$/;
+    let v = i.type === 'checkbox' ? i.checked : i.type === 'number' ? (i.value === '' ? null : +i.value) : i.value;
+    if (v === '' || v === null) v = opt.test(path) ? null : 0;
+    jsSet(path, v); jsChanged();
+    if (path === 'stock.mode' || path === 'w.orientation' || path === 'w.origin') {
+      if (path === 'stock.mode' && v === 'contour' && !JS.config.stock.sides) Object.assign(JS.config.stock, {sides: 3, top: 2, bottom: 3});
+      const w = path === 'w.orientation' ? jsW() : null, st = JS.setups.find(s => s.id === jsSid);
+      if (w && ['zx', 'zy', 'xy'].includes(v)) v.split('').forEach(k => { if (!w[k]) w[k] = {type: 'axis', value: jsNear(st[k])}; });
+      if (path === 'w.origin' && v === 'point' && !jsW().point) { clearTimeout(jsTimer); jsPick = {k: 'point'}; }
+      if (path === 'stock.mode' && v === 'solid' && !JS.solid) { clearTimeout(jsTimer); jsErr = ''; }
+      renderList();
+    }
+  });
+  d.querySelectorAll('[data-axis]').forEach(i => i.onchange = () => { if (i.value && i.value !== 'face') { jsW()[i.dataset.axis] = {type: 'axis', value: i.value}; jsChanged(); } });
+  d.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { jsPick = jsPick && jsPick.k === b.dataset.pick ? null : {k: b.dataset.pick}; renderList(); });
+  d.querySelectorAll('[data-bp]').forEach(b => b.onclick = () => { jsW().box_point = b.dataset.bp.split(',').map(Number); jsChanged(true); });
+  const mc = $('#jsMcs'); if (mc) mc.onchange = () => { jsW().mcs = mc.checked ? JS.setups.find(s => s.id === jsSid).register.slice() : null; jsChanged(true); };
+  const sh = $('#jsShow'); if (sh) sh.onchange = () => { jsShow = sh.checked; };
+  const rs = $('#jsReset'); if (rs) rs.onclick = async () => {
+    const r = await fetch(`/api/jobs/${JOB}/setup?machine=${encodeURIComponent(tpMachine())}`, {method: 'DELETE'});
+    if (r.ok) { JS = await r.json(); jsErr = ''; jsPick = null; jsDraw(); renderList(); }
+  };
+  const fl = $('#jsFile'); if (fl) fl.onchange = async () => {
+    if (!fl.files[0]) return; const fd = new FormData(); fd.append('model', fl.files[0]); toast('Reading the stock model…');
+    const r = await fetch(`/api/jobs/${JOB}/stock`, {method: 'POST', body: fd}), j = await r.json();
+    if (!r.ok) { toast(j.detail || 'Not loaded.', true); return; }
+    JS.solid = j.solid; jsChanged(true);
+  };
+}
+function jsNear(v) { let b = '+Z', m = -1; [['X', 0], ['Y', 1], ['Z', 2]].forEach(([a, i]) => { if (Math.abs(v[i]) > m + 1e-6) { m = Math.abs(v[i]); b = (v[i] < 0 ? '-' : '+') + a; } }); return b; }
+function jsPicked(f, hit) {
+  if (jsPick.k === 'point') {
+    // nearest model vertex when the click is close to one
+    const E = MESH.edges; let best = null, d = 0.03 * BOX.getSize(new THREE.Vector3()).length();
+    for (let i = 0; i < E.length; i += 3) { const q = Math.hypot(E[i] - hit.x, E[i + 1] - hit.y, E[i + 2] - hit.z); if (q < d) { d = q; best = [E[i], E[i + 1], E[i + 2]]; } }
+    Object.assign(jsW(), {origin: 'point', point: best || [hit.x, hit.y, hit.z], point_face: f});
+  } else jsW()[jsPick.k] = {type: 'face', value: String(f)};
+  jsPick = null; jsChanged(true); renderList();
+}
+function jsDraw() {
+  jsGroup.traverse(o => { if (o.geometry) o.geometry.dispose(); }); jsGroup.clear();
+  if (!JS || !BOX) return;
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(JS.stock.pts, 3)); g.setIndex(JS.stock.tris);
+  const flat = g.toNonIndexed(); flat.computeVertexNormals();
+  const m = new THREE.Mesh(flat, new THREE.MeshStandardMaterial({color: 0xf0b429, transparent: true, opacity: .16, depthWrite: false, side: THREE.DoubleSide})); m.renderOrder = 5;
+  jsGroup.add(m, new THREE.LineSegments(new THREE.EdgesGeometry(flat, 25), new THREE.LineBasicMaterial({color: 0xf0b429})));
+  g.dispose();
+  const L = BOX.getSize(new THREE.Vector3()).length() * .22;
+  JS.setups.filter(s => s.base === s.id || s.id === jsSid).forEach(s => {
+    const cur = s.id === jsSid || (JS.setups.find(x => x.id === jsSid) || {}).base === s.id, k = cur ? 1 : .4, o = new THREE.Vector3(...s.origin);
+    if (s.base !== s.id) return;
+    [['x', 0xe53935], ['y', 0x43a047], ['z', 0x1e88e5]].forEach(([a, c]) => {
+      const h = new THREE.ArrowHelper(new THREE.Vector3(...s[a]).normalize(), o, L * k, c, L * k * .22, L * k * .1);
+      h.line.material.depthTest = h.cone.material.depthTest = false; h.line.renderOrder = h.cone.renderOrder = 30; jsGroup.add(h);
+    });
+    const b = new THREE.Mesh(new THREE.SphereGeometry(L * k * .06, 16, 12), new THREE.MeshBasicMaterial({color: cur ? 0xffffff : 0x9aa4ab, depthTest: false})); b.position.copy(o); b.renderOrder = 31; jsGroup.add(b);
+  });
+}
 
 /* ---------------- CAM ---------------- */
 let CAM = null, CAMP = null, CAMM = null, camPoll = null, camShowAll = false;
@@ -584,8 +776,8 @@ function opState(o) { return o.needs_data ? 'needs' : (o.has_path && !['special'
 function camPanel() {
   if (OFF) return '<p class="note" style="padding:10px">CAM programs are generated by the online app. Open the part there to generate toolpaths.</p>';
   if (!CAMM) { loadMachines(); return '<p class="note" style="padding:10px">Loading machines…</p>'; }
-  const form = `<div class="camform">
-    <label>Machine<select id="camMach">${CAMM.machines.map(m => `<option value="${esc(m.id)}"${CAM && CAM.opts && CAM.opts.machine === m.id ? ' selected' : ''}>${esc(m.name)}${m.power_kw ? ` – ${m.power_kw} kW / ${m.torque_nm} Nm${m.generic ? ' (generic)' : ''}` : ''}</option>`).join('')}</select></label>
+  const mcur = tpMachine();
+  const form = `<div class="camform"><label>Machine<select id="camMach">${CAMM.machines.map(m => `<option value="${esc(m.id)}"${mcur === m.id ? ' selected' : ''}>${esc(m.name)}${m.power_kw ? ` – ${m.power_kw} kW / ${m.torque_nm} Nm${m.generic ? ' (generic)' : ''}` : ''}</option>`).join('')}</select></label></div>${jobSetup()}<div class="camform">
     <label class="chk"><input type="checkbox" id="camDyn" ${!CAM || !CAM.opts || CAM.opts.dynamic ? 'checked' : ''}> Dynamic (trochoidal) roughing where it pays off</label>
     <label class="chk"><input type="checkbox" id="camAi" ${CAMM.ai_available ? '' : 'disabled'} ${CAM && CAM.opts && CAM.opts.ai ? 'checked' : ''}> Claude strategy pass + program review${CAMM.ai_available ? '' : ' <span class="note">(set ANTHROPIC_API_KEY on the server)</span>'}</label>
     <textarea id="camNote" rows="2" placeholder="Note for Claude (optional): e.g. long batch, weak fixture, prefer fewer tools"></textarea>
@@ -597,6 +789,7 @@ function camPanel() {
   let h = form + `<div class="camsum"><div><b>${t.programmed}</b> of ${t.ops} operations programmed · <b>${t.needs_data}</b> need cutting data${t.blocked ? ` · <span class="err">${t.blocked} not reachable</span>` : ''}</div>
     <div>Cycle ≈ <b>${t.time_min}</b> min with the machine's acceleration and tool changes <span class="note">(${t.time_min_programmed} min at programmed feed)</span> · ${t.removed_cm3 ?? 0} cm³ removed</div>
     <div>${t.errors ? `<span class="err">${t.errors} error(s)${t.sim_errors ? ` – ${t.sim_errors} from the stock simulation` : ''}</span>` : '<span class="ok">Programs pass the machine checks and the stock simulation</span>'}${t.warnings ? ` · ${t.warnings} warning(s)` : ''} · strategy: ${esc(CAM.source)}</div>
+    ${CAM.stock ? `<div class="note">Stock: ${esc(CAM.stock.label)}${CAM.stock.warnings.map(w => `<br>⚠ ${esc(w)}`).join('')}</div>` : ''}
     <div class="row2"><button class="hbtn" id="camAll">${camShowAll ? 'Hide' : 'Show'} all toolpaths</button><button class="hbtn" id="camColor">Colour: ${camColor === 'load' ? 'chip load' : 'move type'}</button><button class="hbtn" id="camZip">NC programs (.zip)</button><button class="hbtn" id="camFusion">Fusion script</button></div>
     ${(CAM.access || []).length ? `<div class="access"><b class="err">Access review: ${CAM.access.length} hole operation(s) cannot be reached</b>${CAM.access.map(a => `<div>${chip('c:' + a.op, a.op)} ${esc(a.reason)} – Ø${a.dia} · ${a.positions_blocked} position(s)</div>`).join('')}<details><summary>Options</summary><ul>${CAM.access[0].options.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details></div>` : ''}
     ${camColor === 'load' ? `<div class="legend"><i style="background:#90a4ae"></i>air <i style="background:#2979ff"></i>light <i style="background:#2e7d32"></i>as planned <i style="background:#ffab00"></i>heavy <i style="background:#d50000"></i>overload (vs planned ae/D)</div>` : ''}</div>`;
@@ -620,6 +813,8 @@ function camPanel() {
   return h;
 }
 function camBind() {
+  jsBind();
+  const mm = $('#camMach'); if (mm) mm.onchange = () => { camMachine = mm.value; renderList(); };
   const go = $('#camGo'); if (go) go.onclick = startCam;
   const all = $('#camAll'); if (all) all.onclick = () => { camShowAll = !camShowAll; drawPaths(camShowAll ? Object.keys(CAMP || {}) : (sel && sel.startsWith('c:') ? [sel.slice(2)] : [])); renderList(); };
   const zip = $('#camZip'); if (zip) zip.onclick = e => download(`/api/jobs/${JOB}/cam/gcode.zip`, stem() + '_NC.zip', e.currentTarget);
@@ -700,7 +895,7 @@ function stockCard(sid, r) {
   if (!r) return;
   const g = r.gouges, e = r.edge_breaks || {count: 0};
   $('#card').innerHTML = `<button class="x" aria-label="Close">×</button><h2><span class="k">${esc(sid)}</span>simulated stock</h2>
-    <div class="sub">Height-map simulation of every move in this setup (red = cut below the part, amber = more than 0.5 mm left).</div>
+    <div class="sub">Height-map simulation of every move in this setup, starting from ${esc(r.start || 'the full block')} (red = cut below the part, amber = more than 0.5 mm left).</div>
     <dl><dt>Removed</dt><dd>${r.removed_cm3} cm³</dd>
     <dt>Left on the part</dt><dd>max ${r.rest.max_mm} mm · ${r.rest.over_0_5_pct}% of the area has more than 0.5 mm · ${r.rest.volume_cm3} cm³</dd>
     <dt>Gouges</dt><dd>${g.count ? `<span class="err">${g.area_mm2} mm², up to ${g.max_depth} mm deep</span>` + g.worst.map(w => `<div class="note">${chip('c:' + w.op, w.op)} ${w.depth} mm at X${w.x} Y${w.y}</div>`).join('') : '<span class="ok">none</span>'}</dd>
@@ -750,7 +945,8 @@ const TP_KINDS = ['pocket_rough', 'pocket_trochoidal', 'slot', 'slot_trochoidal'
 const TP_FEAT = ['slot', 'hole', 'floor', 'wall', 'pocket'];
 const TPRUN = {}, TPKEY = {};
 let tpPoll = null;
-function tpMachine() { const m = $('#camMach'); return (m && m.value) || (CAM && CAM.opts && CAM.opts.machine) || 'vmc_bt40_3ax'; }
+let camMachine = null;
+function tpMachine() { return camMachine || (CAM && CAM.opts && CAM.opts.machine) || 'vmc_bt40_3ax'; }
 function tpBox() {
   const box = $('#tpBox'); if (!box) return;
   const key = box.dataset.tp, s = TPRUN[TPKEY[key] || key];

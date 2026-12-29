@@ -8,6 +8,10 @@ returns a list of changes through `submit_plan`. Every change is validated here:
 - ap / ae / stock / entry / coolant / strategy changes must respect the tool and machine.
 Rejected changes come back with the reason. The geometry engine and the deterministic verifier
 run after the changes; a second Claude pass may review the verifier report.
+
+Prompt caching: tools and system prompt are one fixed prefix, the same in both passes, with a cache breakpoint at its
+end. In the tool loop a second breakpoint moves along on the newest message, so every turn reads the earlier turns
+from the cache instead of paying for them again.
 """
 from __future__ import annotations
 
@@ -36,7 +40,8 @@ Rules you must follow:
 - Keep stepdown (ap) within the tool's ap max, keep ae sensible for the strategy.
 - Check clearance before changing stick-out or tool Ø. Use calc for any arithmetic.
 - Propose only changes that clearly help; an empty change list is fine.
-Finish by calling submit_plan exactly once."""
+When you are asked to improve a plan, finish by calling submit_plan exactly once. When you are asked to review
+generated programs, call submit_review once instead: flag anything unsafe or wasteful."""
 
 TOOLS = [
     {"name": "get_part", "description": "Part summary: material, machine, setups and features with key dimensions.",
@@ -79,13 +84,44 @@ TOOLS = [
          "required": ["summary", "changes"]}},
 ]
 
-REVIEW_TOOL = {"name": "submit_review", "description": "Report review findings on the generated programs.",
+REVIEW_TOOL = {"name": "submit_review", "description": "Report review findings on the generated programs. Only for the review step.",
                "input_schema": {"type": "object", "properties": {
                    "approve": {"type": "boolean"},
                    "findings": {"type": "array", "items": {"type": "object", "properties": {
                        "op_id": {"type": "string"}, "severity": {"type": "string", "enum": ["info", "warn", "error"]},
                        "message": {"type": "string"}}, "required": ["severity", "message"]}}},
                    "required": ["approve", "findings"]}}
+
+
+TOOLS_ALL = TOOLS + [REVIEW_TOOL]          # one list for both passes: a different list would miss the cache
+CACHE = {"type": "ephemeral"}
+SYSTEM_BLOCKS = [{"type": "text", "text": SYSTEM, "cache_control": CACHE}]     # covers tools + system
+
+
+def _mark_last(msgs: list[dict]) -> None:
+    """Move the conversation's cache breakpoint to the newest message."""
+    for m in msgs:
+        if isinstance(m["content"], list):
+            for b in m["content"]:
+                b.pop("cache_control", None)
+    c = msgs[-1]["content"]
+    if isinstance(c, str):
+        c = msgs[-1]["content"] = [{"type": "text", "text": c}]
+    c[-1]["cache_control"] = CACHE
+
+
+def _count(usage: dict, resp) -> None:
+    u = getattr(resp, "usage", None)
+    for k, name in (("input", "input_tokens"), ("output", "output_tokens"), ("cache_read", "cache_read_input_tokens"),
+                    ("cache_write", "cache_creation_input_tokens")):
+        usage[k] = usage.get(k, 0) + int(getattr(u, name, None) or 0)
+
+
+def usage_text(u: dict) -> str:
+    total = u.get("input", 0) + u.get("cache_read", 0) + u.get("cache_write", 0)
+    if not total:
+        return ""
+    return f"{total} input tokens, {100 * u.get('cache_read', 0) / total:.0f} % read from the prompt cache"
 
 
 def available() -> bool:
@@ -352,9 +388,12 @@ def refine(an, plan: MachiningPlan, cl=None, note: str = "") -> dict:
     msgs = [{"role": "user", "content": "Review and improve this machining plan. Start with get_part and get_plan."
              + (f"\nEngineer's note: {note}" if note else "")}]
     final = None
+    usage: dict = {}
     t0 = time.time()
     for _turn in range(MAX_TURNS):
-        resp = cl.messages.create(model=MODEL, max_tokens=4000, system=SYSTEM, tools=TOOLS, messages=msgs)
+        _mark_last(msgs)
+        resp = cl.messages.create(model=MODEL, max_tokens=4000, system=SYSTEM_BLOCKS, tools=TOOLS_ALL, messages=msgs)
+        _count(usage, resp)
         blocks = _blocks(resp)
         msgs.append({"role": "assistant", "content": [_dump(b) for b in blocks]})
         uses = [b for b in blocks if getattr(b, "type", "") == "tool_use"]
@@ -373,19 +412,19 @@ def refine(an, plan: MachiningPlan, cl=None, note: str = "") -> dict:
         if final is not None:
             break
     if final is None:
-        return {"plan": plan, "summary": None, "risks": [], "applied": [], "rejected": [], "log": sess.log,
+        return {"plan": plan, "summary": None, "risks": [], "applied": [], "rejected": [], "log": sess.log, "usage": usage,
                 "error": "Claude did not submit a plan; the rule-based plan is used."}
     applied, rejected = apply_changes(sess, final.get("changes", []))
     if applied:
         plan.source = "deterministic + Claude"
     plan.notes.append(f"AI strategy pass ({MODEL}): {len(applied)} change(s) applied, {len(rejected)} rejected, "
-                      f"{time.time() - t0:.0f} s.")
+                      f"{time.time() - t0:.0f} s" + (f", {usage_text(usage)}" if usage_text(usage) else "") + ".")
     return {"plan": plan, "summary": final.get("summary"), "risks": final.get("risks", []), "applied": applied,
-            "rejected": rejected, "log": sess.log}
+            "rejected": rejected, "log": sess.log, "usage": usage}
 
 
 def review(plan: MachiningPlan, reports: dict, cl=None, sim: dict | None = None, load: dict | None = None,
-           access: list | None = None) -> dict | None:
+           access: list | None = None, job=None) -> dict | None:
     """Second pass: Claude reads the verifier reports, the stock simulation, the simulated engagement and the
     access review with the plan; findings are advisory."""
     if cl is None:
@@ -405,16 +444,23 @@ def review(plan: MachiningPlan, reports: dict, cl=None, sim: dict | None = None,
                               for k, v in (sim or {}).items()},
                "engagement": {k: v.get("summary") for k, v in (load or {}).items() if v.get("summary")},
                "access_review": [{x: a[x] for x in ("op", "setup", "kind", "dia", "reason")} for a in (access or [])]}
-    resp = cl.messages.create(model=MODEL, max_tokens=2000, system=SYSTEM.split("Rules")[0] +
-                              "Review the generated NC programs' plan, the verifier report, the stock simulation "
-                              "(gouges, rapids into material, rest stock), the simulated engagement per operation "
-                              "(air cutting, overload, chip thickness vs plan) and the access review. Flag anything "
-                              "unsafe or wasteful. Call submit_review once.", tools=[REVIEW_TOOL],
+    if job is not None:
+        compact["stock"] = {k: job.stock.summary()[k] for k in ("label", "volume_cm3", "part_cm3", "warnings")}
+        compact["datums"] = {k: {"wcs": d.code, "clamping": d.base, "origin": d.origin_text, "tilt": round(d.tool_angle, 1),
+                                 "checks": [c["msg"] for c in d.checks]} for k, d in job.datums.items()}
+    resp = cl.messages.create(model=MODEL, max_tokens=2000, system=SYSTEM_BLOCKS, tools=TOOLS_ALL,
                               tool_choice={"type": "tool", "name": "submit_review"},
-                              messages=[{"role": "user", "content": json.dumps(compact)[:60000]}])
+                              messages=[{"role": "user", "content": [
+                                  {"type": "text", "text": "Review the generated NC programs' plan, the stock and work "
+                                   "offsets, the verifier report, the stock simulation (gouges, rapids into material, rest "
+                                   "stock), the simulated engagement per operation (air cutting, overload, chip thickness "
+                                   "vs plan) and the access review. Call submit_review once."},
+                                  {"type": "text", "text": json.dumps(compact)[:60000]}]}])
+    usage: dict = {}
+    _count(usage, resp)
     for b in _blocks(resp):
         if getattr(b, "type", "") == "tool_use" and b.name == "submit_review":
-            return b.input
+            return {**b.input, "usage": usage}
     return None
 
 

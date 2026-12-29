@@ -1,8 +1,8 @@
 """Export to Autodesk Fusion: a Python script that rebuilds the plan in Fusion's Manufacture workspace.
 
 Run it in Fusion (Utilities → Scripts and Add-Ins → +, pick the file) with the part open as the active design.
-It creates, per setup, a work coordinate system identical to ours (Z = tool axis, origin at the part's lower-left
-corner on top), the CERATIZIT tools with our cutting data as presets, and one operation per planned operation.
+It creates, per setup, a work coordinate system identical to ours (the WCS of the NC program; Z = tool axis), the raw
+stock (box, cylinder or tube sizes; other shapes are noted), the CERATIZIT tools with our cutting data as presets, and one operation per planned operation.
 Toolpaths are then generated and checked by Fusion's own engine and simulation.
 
 Needs a Fusion licence that allows commercial CAM (Fusion Personal is for non-commercial use). Strategies that
@@ -22,7 +22,7 @@ STRATEGY = {
     "pocket_rough": "adaptive", "pocket_trochoidal": "adaptive", "slot": "adaptive", "slot_trochoidal": "adaptive",
     "face": "face", "pocket_finish": "horizontal", "contour_finish": "contour", "corner_rest": "contour",
     "ball_finish": "scallop", "spot": "drill", "drill": "drill", "peck_drill": "drill", "ream": "drill",
-    "helical_bore": "bore", "thread_mill": "thread", "spot_face": "drill",
+    "helical_bore": "bore", "thread_mill": "thread", "spot_face": "drill", "stock_face": "face", "stock_contour": "adaptive",
 }
 CYCLE = {"spot": "drilling", "drill": "drilling", "peck_drill": "deep-drilling", "ream": "reaming",
          "spot_face": "counter-boring"}
@@ -104,7 +104,36 @@ def _holes(o, pa, frame, dia) -> list:
     return pts
 
 
-def payload(plan, paths, result) -> dict:
+def _setup_block(s, fr, job, first) -> dict:
+    """WCS and stock of one Fusion setup. Fusion needs Z along the tool, so a tilted (G68.2) setup keeps its own plane
+    there and the clamping it belongs to is noted."""
+    if job is None:
+        return {"stock": {"mode": "box", "offsets": [0, 0, 0, 0, 0, 0]}, "wcs_offset": None, "notes": []}
+    d, notes = job.datum(s), []
+    out = {"wcs_offset": d.code}
+    if d.direct:
+        out.update(x_axis=d.R[0].round(6).tolist(), y_axis=d.R[1].round(6).tolist(), z_axis=d.R[2].round(6).tolist(),
+                   origin=d.origin.round(4).tolist())
+    else:
+        notes.append(f"{s.id}: programmed here through G68.2 from the clamping of {d.base} ({d.code}); in Fusion it is a "
+                     "setup of its own with Z along the tool")
+    R = d.R if d.direct else fr.R
+    lo, hi = job.stock.bounds(R)
+    if not first and job.cfg.carry_over:
+        out["stock"] = {"mode": "previous"}
+    else:
+        p = job.part.pts @ R.T
+        plo, phi = p.min(0), p.max(0)
+        off = [*(plo - lo)[:2], *(hi - phi)[:2], (plo - lo)[2], (hi - phi)[2]]          # x-, y-, x+, y+, bottom, top
+        out["stock"] = {"mode": "box", "offsets": [round(max(float(v), 0.0), 3) for v in off]}
+        if job.cfg.stock.mode not in ("relative_box", "fixed_box") or job.cfg.stock.dovetail.on:
+            notes.append(f"{s.id}: stock here is the box around \"{job.stock.label}\" – for the exact shape model it in Fusion "
+                         "and choose From solid")
+    out["notes"] = notes
+    return out
+
+
+def payload(plan, paths, result, job=None) -> dict:
     feats = {f["id"]: f for f in result.get("features", [])}
     setups = []
     for s in plan.setups:
@@ -127,7 +156,8 @@ def payload(plan, paths, result) -> dict:
                         "top_z": 0.0, "bottom_z": None})
         setups.append({"id": s.id, "name": f"{s.id} {s.name}", "x_axis": fr.R[0].round(6).tolist(),
                        "y_axis": fr.R[1].round(6).tolist(), "z_axis": fr.R[2].round(6).tolist(),
-                       "origin": fr.origin.round(4).tolist(), "operations": ops, "skipped": skipped})
+                       "origin": fr.origin.round(4).tolist(), "operations": ops, "skipped": skipped,
+                       **_setup_block(s, fr, job, first=not setups)})
     return {"version": 1, "units": "mm", "part": plan.part, "material": (plan.material or {}).get("designation"),
             "machine": plan.machine.name, "setups": setups}
 
@@ -199,10 +229,28 @@ def make_setup(cam, design, body, S):
     inp.models = [body]
     setup = cam.setups.add(inp)
     setup.name = S["name"]
-    setup.stockMode = adsk.cam.SetupStockModes.RelativeBoxStock
-    setp(setup.parameters, "job_stockOffsetMode", "simple")
-    setp(setup.parameters, "job_stockOffsetSides", 0)
-    setp(setup.parameters, "job_stockOffsetTop", 0)
+    st = S["stock"]
+    if st["mode"] == "previous":
+        setup.stockMode = adsk.cam.SetupStockModes.PreviousSetupStock
+    else:
+        setup.stockMode = adsk.cam.SetupStockModes.RelativeBoxStock
+        off = st["offsets"]
+        setp(setup.parameters, "job_stockOffsetMode", "simple")
+        setp(setup.parameters, "job_stockOffsetSides", max(off[:4]))
+        setp(setup.parameters, "job_stockOffsetTop", off[5])
+        setp(setup.parameters, "job_stockOffsetBottom", off[4])
+        if max(off[:4]) - min(off[:4]) > 0.01:
+            note(f"{S['id']}: side stock differs (X- {off[0]}, Y- {off[1]}, X+ {off[2]}, Y+ {off[3]} mm): the largest is "
+                 "set all round; choose 'Add stock to all sides' to enter them one by one")
+    if S.get("wcs_offset"):
+        try:
+            code = S["wcs_offset"]
+            setup.parameters.itemByName("job_workOffset").expression = str(
+                int(code[1:]) - 53 if " " not in code else 6 + int(code.split("P")[1]))
+        except Exception as e:  # noqa
+            note(f"{S['id']}: set the WCS offset to {S['wcs_offset']} by hand ({e})")
+    for n in S.get("notes", []):
+        note(n)
     try:
         c = occ.component
         setup.parameters.itemByName("wcs_orientation_mode").expression = "'axesXY'"
@@ -299,8 +347,8 @@ def run(context):
 '''
 
 
-def script(plan, paths, result) -> str:
-    data = json.dumps(payload(plan, paths, result), indent=1)
+def script(plan, paths, result, job=None) -> str:
+    data = json.dumps(payload(plan, paths, result, job), indent=1)
     head = (f'"""Machining Planner → Autodesk Fusion: {plan.part}\n\n'
             "Run in Fusion (Utilities → Scripts and Add-Ins → + → this file) with the part open as the active design.\n"
             "Creates setups (same WCS as the NC programs), CERATIZIT tools and operations with the planned cutting data.\n"
